@@ -33,7 +33,7 @@ class CloudVisionRecognizer : ClothingRecognizer {
          *  智谱（推荐，免费）：https://open.bigmodel.cn/
          *  通义：https://bailian.console.aliyun.com/
          */
-        private const val ZHIPU_API_KEY = ""   // 智谱 GLM-4V-Flash，免费
+        private const val ZHIPU_API_KEY = "8eca4425bd9e4ac1a953e7d9115ec100.uzGNVfDIB5v35gpN"   // 智谱 GLM-4V-Flash，免费
         private const val QWEN_API_KEY = ""    // 通义 Qwen-VL，新用户送额度
 
         private val PROMPT = """
