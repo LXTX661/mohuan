@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.Color
 private val LightColors = lightColorScheme(
     primary = AccentTerracotta,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFF5E0D6),
+    primaryContainer = Color(0xFFD7E6FF),
     secondary = AccentSage,
     background = WarmBeige,
     surface = WarmCard,
