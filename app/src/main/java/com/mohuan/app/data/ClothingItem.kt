@@ -1,0 +1,35 @@
+package com.mohuan.app.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+/**
+ * 衣物实体
+ */
+@Entity(tableName = "clothing_items")
+data class ClothingItem(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    /** 照片本地路径 */
+    val photoPath: String,
+    /** 类别：上装/外套/下装/连衣裙/鞋子/配饰 */
+    val category: String,
+    /** 季节：春季/夏季/秋季/冬季/四季通用 */
+    val season: String,
+    /** 主色 */
+    val color: String = "未识别",
+    /** 材质/厚度：厚/适中/薄 */
+    val thickness: String = "适中",
+    /** 是否防寒保暖（如羽绒服、棉服） */
+    val isWarm: Boolean = false,
+    /** 是否防水/适合雨天 */
+    val isWaterproof: Boolean = false,
+    /** 风格标签（逗号分隔，如 休闲,正式） */
+    val styleTags: String = "",
+    /** 备注 */
+    val note: String = "",
+    /** 是否 AI 识别所得 */
+    val aiRecognized: Boolean = false,
+    /** 添加时间戳 */
+    val createdAt: Long = System.currentTimeMillis()
+)
