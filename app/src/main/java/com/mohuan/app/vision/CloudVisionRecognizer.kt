@@ -35,6 +35,21 @@ class CloudVisionRecognizer : ClothingRecognizer {
          */
         private const val ZHIPU_API_KEY = ""   // 智谱 GLM-4V-Flash，免费
         private const val QWEN_API_KEY = ""    // 通义 Qwen-VL，新用户送额度
+
+        private val PROMPT = """
+你是一个专业的服装识别助手。请识别这张图片中的衣物，只返回一个 JSON 对象（不要任何多余文字），格式如下：
+{"category":"上装","season":"冬季","color":"黑色","thickness":"厚","warm":true,"waterproof":false}
+
+字段取值约束：
+- category：必须是「上装/外套/下装/连衣裙/鞋子/配饰」之一
+- season：必须是「春季/夏季/秋季/冬季/四季通用」之一
+- color：必须是「黑色/白色/灰色/红色/粉色/橙色/黄色/绿色/蓝色/紫色/棕色/米色/卡其色/牛仔蓝/花色/多色」之一
+- thickness：必须是「薄/适中/厚」之一
+- warm：是否保暖（羽绒服、棉服、毛衣等为 true）
+- waterproof：是否防水（雨衣、皮靴、防水面料等为 true）
+
+只输出 JSON，不要解释。
+""".trimIndent()
     }
 
     private val client = OkHttpClient.Builder()
@@ -182,22 +197,5 @@ class CloudVisionRecognizer : ClothingRecognizer {
         } catch (e: Exception) {
             null
         }
-    }
-
-    private companion object {
-        val PROMPT = """
-你是一个专业的服装识别助手。请识别这张图片中的衣物，只返回一个 JSON 对象（不要任何多余文字），格式如下：
-{"category":"上装","season":"冬季","color":"黑色","thickness":"厚","warm":true,"waterproof":false}
-
-字段取值约束：
-- category：必须是「上装/外套/下装/连衣裙/鞋子/配饰」之一
-- season：必须是「春季/夏季/秋季/冬季/四季通用」之一
-- color：必须是「黑色/白色/灰色/红色/粉色/橙色/黄色/绿色/蓝色/紫色/棕色/米色/卡其色/牛仔蓝/花色/多色」之一
-- thickness：必须是「薄/适中/厚」之一
-- warm：是否保暖（羽绒服、棉服、毛衣等为 true）
-- waterproof：是否防水（雨衣、皮靴、防水面料等为 true）
-
-只输出 JSON，不要解释。
-""".trimIndent()
     }
 }

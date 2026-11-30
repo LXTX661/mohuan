@@ -160,10 +160,10 @@ class OutfitEngine {
         return pick(list, temp)
     }
 
-    private fun buildTags(top: ClothingItem, bottom: ClothingItem): List<String> {
+    private fun buildTags(top: ClothingItem, bottom: ClothingItem?): List<String> {
         val tags = mutableListOf<String>()
         val topColor = ClothingColor.fromLabel(top.color)
-        val bottomColor = ClothingColor.fromLabel(bottom.color)
+        val bottomColor = bottom?.let { ClothingColor.fromLabel(it.color) }
         if (topColor != null && bottomColor != null) {
             tags.add("${topColor.label}+${bottomColor.label}")
         }
