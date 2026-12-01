@@ -23,6 +23,18 @@ object PhotoStore {
         return target.absolutePath
     }
 
+    /**
+     * 把已有文件复制到衣橱私有目录（用于 CameraX 拍照后保存）
+     */
+    fun saveFile(context: Context, sourceFile: File): String {
+        val dir = File(context.filesDir, "wardrobe_photos")
+        if (!dir.exists()) dir.mkdirs()
+        val name = "IMG_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+        val target = File(dir, name)
+        sourceFile.copyTo(target, overwrite = true)
+        return target.absolutePath
+    }
+
     fun deleteImage(path: String) {
         if (path.isBlank()) return
         runCatching { File(path).delete() }

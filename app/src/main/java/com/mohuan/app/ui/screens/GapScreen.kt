@@ -11,9 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mohuan.app.data.Season
 import com.mohuan.app.gap.GapSuggestion
 import com.mohuan.app.ui.theme.*
@@ -26,86 +28,147 @@ fun GapScreen(vm: MainViewModel) {
     val season by vm.currentSeason.collectAsState()
     val wardrobe by vm.wardrobe.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("衣橱缺口", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmBeige)
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = AccentSage.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("当前季节：${season.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "衣橱共 ${wardrobe.size} 件衣物，${gap?.summary ?: "分析中…"}",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WarmBeige),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        // 顶部标题
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("衣橱缺口", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("看看还缺什么，聪明买买买", fontSize = 13.sp, color = TextSecondary)
                 }
             }
+        }
 
-            // 现有衣物统计
-            if (gap != null && gap!!.stats.isNotEmpty()) {
-                item {
-                    Text("现有衣物分布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        // 概览卡片
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = WarmCard),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(AccentOrange.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(season.label, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AccentOrange)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text("当前季节", fontSize = 12.sp, color = TextSecondary)
+                            Text("${wardrobe.size} 件衣物", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        gap?.summary ?: "分析中…",
+                        fontSize = 14.sp,
+                        color = TextPrimary,
+                        lineHeight = 20.sp
+                    )
                 }
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = WarmCard),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            gap!!.stats.forEach { (cat, count) ->
+            }
+        }
+
+        // 现有衣物分布
+        if (gap != null && gap!!.stats.isNotEmpty()) {
+            item {
+                Text(
+                    "现有衣物分布",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    colors = CardDefaults.cardColors(containerColor = WarmCard),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val maxCount = gap!!.stats.values.maxOrNull() ?: 1
+                        gap!!.stats.forEach { (cat, count) ->
+                            Column {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(cat, color = TextPrimary)
-                                    Text("$count 件", color = TextSecondary)
+                                    Text(cat, color = TextPrimary, fontSize = 14.sp)
+                                    Text("$count 件", color = TextSecondary, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .background(DividerColor, RoundedCornerShape(4.dp))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(if (maxCount > 0) count.toFloat() / maxCount else 0f)
+                                            .height(8.dp)
+                                            .background(
+                                                Brush.horizontalGradient(listOf(AccentTerracotta, AccentSage)),
+                                                RoundedCornerShape(4.dp)
+                                            )
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            // 缺口建议
-            if (gap != null && gap!!.missingItems.isNotEmpty()) {
-                item {
-                    Text("建议补充", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                items(gap!!.missingItems) { suggestion ->
-                    GapSuggestionCard(suggestion)
-                }
-            } else if (gap != null && gap!!.missingItems.isEmpty() && wardrobe.isNotEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = WarmCard),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AccentSage, modifier = Modifier.size(40.dp))
-                            Spacer(Modifier.height(8.dp))
-                            Text("衣橱配置完整，暂无缺口", fontWeight = FontWeight.Bold)
-                        }
+        // 缺口建议
+        if (gap != null && gap!!.missingItems.isNotEmpty()) {
+            item {
+                Text(
+                    "建议补充",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
+            items(gap!!.missingItems) { suggestion ->
+                GapSuggestionCard(suggestion)
+            }
+        } else if (gap != null && gap!!.missingItems.isEmpty() && wardrobe.isNotEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    colors = CardDefaults.cardColors(containerColor = WarmCard),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("衣橱配置完整，暂无缺口", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                 }
             }
-            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 }
@@ -113,9 +176,9 @@ fun GapScreen(vm: MainViewModel) {
 @Composable
 private fun GapSuggestionCard(suggestion: GapSuggestion) {
     val priorityColor = when (suggestion.priority) {
-        1 -> Color(0xFFD9534F)
-        2 -> Color(0xFFE8A23C)
-        else -> AccentSage
+        1 -> DangerRed
+        2 -> WarningAmber
+        else -> SuccessGreen
     }
     val priorityLabel = when (suggestion.priority) {
         1 -> "高优先"
@@ -124,8 +187,11 @@ private fun GapSuggestionCard(suggestion: GapSuggestion) {
     }
 
     Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 5.dp),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(18.dp)
     ) {
         Row(
             modifier = Modifier
@@ -135,16 +201,16 @@ private fun GapSuggestionCard(suggestion: GapSuggestion) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .background(priorityColor.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
+                    .size(52.dp)
+                    .background(priorityColor.copy(alpha = 0.13f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(priorityLabel, color = priorityColor, style = MaterialTheme.typography.labelSmall)
+                Text(priorityLabel, color = priorityColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("${suggestion.category} · ${suggestion.season}", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(2.dp))
+                Text("${suggestion.category} · ${suggestion.season}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                Spacer(Modifier.height(3.dp))
                 Text(suggestion.reason, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
             }
         }

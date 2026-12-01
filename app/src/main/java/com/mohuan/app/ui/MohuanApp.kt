@@ -33,7 +33,11 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
 
 @Composable
-fun MohuanApp(vm: MainViewModel = viewModel()) {
+fun MohuanApp(
+    vm: MainViewModel = viewModel(),
+    onRequestLocation: (afterGrant: () -> Unit) -> Unit = { it() },
+    onRequestCamera: (afterGrant: () -> Unit) -> Unit = { it() }
+) {
     val navController = rememberNavController()
 
     Scaffold(
@@ -48,7 +52,11 @@ fun MohuanApp(vm: MainViewModel = viewModel()) {
             modifier = Modifier.padding(padding)
         ) {
             composable(Screen.Outfit.route) {
-                OutfitScreen(vm, onAdd = { navController.navigate(Screen.Add.route) })
+                OutfitScreen(
+                    vm,
+                    onAdd = { navController.navigate(Screen.Add.route) },
+                    onRequestLocation = onRequestLocation
+                )
             }
             composable(Screen.Wardrobe.route) {
                 WardrobeScreen(vm, onAdd = { navController.navigate(Screen.Add.route) })
@@ -57,7 +65,11 @@ fun MohuanApp(vm: MainViewModel = viewModel()) {
                 GapScreen(vm)
             }
             composable(Screen.Add.route) {
-                AddClothingScreen(vm, onBack = { navController.popBackStack() })
+                AddClothingScreen(
+                    vm,
+                    onBack = { navController.popBackStack() },
+                    onRequestCamera = onRequestCamera
+                )
             }
         }
     }

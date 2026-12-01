@@ -1,6 +1,8 @@
 package com.mohuan.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,10 +13,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.Season
@@ -24,12 +28,17 @@ import com.mohuan.app.ui.vm.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OutfitScreen(vm: MainViewModel, onAdd: () -> Unit) {
+fun OutfitScreen(
+    vm: MainViewModel,
+    onAdd: () -> Unit,
+    onRequestLocation: (afterGrant: () -> Unit) -> Unit
+) {
     val weather by vm.weather.collectAsState()
     val recommendation by vm.recommendation.collectAsState()
     val loading by vm.loading.collectAsState()
     val error by vm.error.collectAsState()
     val season by vm.currentSeason.collectAsState()
+    val wardrobe by vm.wardrobe.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
 
     if (showCityDialog) {
@@ -42,150 +51,206 @@ fun OutfitScreen(vm: MainViewModel, onAdd: () -> Unit) {
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("魔换 · 今日穿搭", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmBeige)
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WarmBeige),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        item {
+            HeroHeader(
+                weather = weather,
+                loading = loading,
+                error = error,
+                onLocate = { onRequestLocation { vm.refreshWithAutoLocation() } },
+                onSwitchCity = { showCityDialog = true }
             )
         }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // 天气卡片
-            item {
-                WeatherCard(weather, loading, error, vm, onSwitchCity = { showCityDialog = true })
-            }
 
-            // 季节选择
-            item {
-                SeasonSelector(season) { vm.setSeason(it) }
-            }
+        item {
+            SeasonSelector(season) { vm.setSeason(it) }
+        }
 
-            // 推荐结果
-            if (recommendation != null) {
-                item {
-                    Text("为你推荐", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                if (recommendation!!.outfits.isEmpty()) {
-                    item {
-                        EmptyWardrobeCard(onAdd)
-                    }
-                } else {
-                    items(recommendation!!.outfits) { outfit ->
-                        OutfitCard(outfit)
-                    }
-                }
-                // 提示
-                recommendation!!.tips.forEach { tip ->
-                    item { TipRow(tip) }
-                }
-            } else if (!loading) {
-                item {
-                    EmptyWardrobeCard(onAdd)
-                }
+        if (recommendation != null && recommendation!!.outfits.isNotEmpty()) {
+            item {
+                SectionTitle("为你推荐 · 共 ${recommendation!!.outfits.size} 套")
             }
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            items(recommendation!!.outfits) { outfit ->
+                OutfitCard(outfit)
+            }
+            recommendation!!.tips.forEach { tip ->
+                item { TipRow(tip) }
+            }
+        } else {
+            item {
+                EmptyWardrobeCard(onAdd, wardrobe.isEmpty())
+            }
         }
     }
 }
 
 @Composable
-private fun WeatherCard(
+private fun HeroHeader(
     weather: com.mohuan.app.weather.WeatherInfo?,
     loading: Boolean,
     error: String?,
-    vm: MainViewModel,
+    onLocate: () -> Unit,
     onSwitchCity: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(GradientTop, GradientMid, GradientBottom),
+                    start = Offset(0f, 0f),
+                    end = Offset(1000f, 800f)
+                )
+            )
     ) {
-        Column(
-            modifier = Modifier
-                .background(
-                    Brush.verticalGradient(
-                        listOf(GradientTop, GradientMid, GradientBottom)
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("今日穿搭", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (weather != null) weather.cityName else "等待定位",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp
                     )
-                )
-                .padding(16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.WbSunny, contentDescription = null, tint = Color.White)
+                }
+                OutlinedButton(
+                    onClick = onLocate,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("定位", fontSize = 13.sp)
+                }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    if (weather != null) "${weather.cityName} ${weather.weatherDesc}" else "天气信息",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                OutlinedButton(
+                    onClick = onSwitchCity,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Filled.LocationCity, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("城市", fontSize = 13.sp)
+                }
             }
+
+            Spacer(Modifier.height(24.dp))
+
             if (loading) {
-                Spacer(Modifier.height(12.dp))
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
             } else if (weather != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "${weather.temperature.toInt()}℃",
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    "今日 ${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃ · 湿度 ${weather.humidity}% · 降水概率 ${weather.precipProbability}%",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        "${weather.temperature.toInt()}",
+                        color = Color.White,
+                        fontSize = 64.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 64.sp
+                    )
+                    Text(
+                        "℃",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Text(weather.weatherDesc, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text("体感 ${weather.feelsLike.toInt()}℃", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroMetric("今日", "${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃")
+                    HeroMetric("湿度", "${weather.humidity}%")
+                    HeroMetric("降水", "${weather.precipProbability}%")
+                }
             } else if (error != null) {
+                Text(error, color = Color.White, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
-                Text(error, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { vm.refreshWithAutoLocation() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("自动定位", color = AccentTerracotta)
-                }
-                Button(
-                    onClick = { onSwitchCity() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.3f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("切换城市", color = Color.White)
-                }
+                Text("点右上角「定位」重新获取位置", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+            } else {
+                Text("点击「定位」获取天气", color = Color.White, fontSize = 15.sp)
             }
         }
     }
+}
+
+@Composable
+private fun HeroMetric(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+        Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = TextPrimary,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+    )
 }
 
 @Composable
 private fun SeasonSelector(current: Season, onSelect: (Season) -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Text(
+            "选择季节",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = WarmCard),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Season.entries.forEach { s ->
-                FilterChip(
-                    selected = s == current,
-                    onClick = { onSelect(s) },
-                    label = { Text(s.label) }
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Season.entries.forEach { s ->
+                    val selected = s == current
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                if (selected) AccentTerracotta else Color.Transparent,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onSelect(s) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            s.label,
+                            color = if (selected) Color.White else TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
             }
         }
     }
@@ -194,36 +259,54 @@ private fun SeasonSelector(current: Season, onSelect: (Season) -> Unit) {
 @Composable
 private fun OutfitCard(outfit: Outfit) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(outfit.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(outfit.reason, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(AccentTerracotta.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Style, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(outfit.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+                    Text(outfit.reason, fontSize = 12.sp, color = TextSecondary, maxLines = 1)
+                }
+            }
 
-            // 衣物缩略图行
+            Spacer(Modifier.height(14.dp))
+
             if (outfit.items.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    outfit.items.forEach { item ->
+                    outfit.items.take(4).forEach { item ->
                         ClothingThumb(item, Modifier.weight(1f))
                     }
                 }
-            } else {
-                Text("暂无可用衣物", color = TextSecondary)
             }
 
             if (outfit.tags.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     outfit.tags.take(3).forEach { tag ->
-                        AssistChip(onClick = {}, label = { Text(tag, style = MaterialTheme.typography.labelSmall) })
+                        Box(
+                            modifier = Modifier
+                                .background(AccentSage.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(tag, fontSize = 11.sp, color = AccentTerracotta)
+                        }
                     }
                 }
             }
@@ -240,7 +323,7 @@ fun ClothingThumb(item: ClothingItem, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .background(WarmBeige, RoundedCornerShape(8.dp))
+                .background(WarmBeige, RoundedCornerShape(12.dp))
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -255,41 +338,57 @@ fun ClothingThumb(item: ClothingItem, modifier: Modifier = Modifier) {
 @Composable
 private fun TipRow(tip: String) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = AccentSage.copy(alpha = 0.15f)),
-        shape = RoundedCornerShape(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = AccentOrange.copy(alpha = 0.08f)),
+        shape = RoundedCornerShape(14.dp)
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
-            Icon(Icons.Filled.Lightbulb, contentDescription = null, tint = AccentSage, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+            Icon(Icons.Filled.Lightbulb, contentDescription = null, tint = AccentOrange, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
             Text(tip, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
         }
     }
 }
 
 @Composable
-private fun EmptyWardrobeCard(onAdd: () -> Unit) {
+private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(20.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(48.dp))
+            Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentSage, modifier = Modifier.size(52.dp))
             Spacer(Modifier.height(12.dp))
-            Text("衣橱还是空的", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                if (isReallyEmpty) "衣橱还是空的" else "暂无推荐结果",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
             Spacer(Modifier.height(4.dp))
-            Text("先拍照录入你的衣物，才能为你推荐穿搭", color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                if (isReallyEmpty) "先拍照录入衣物，再获取天气即可推荐穿搭" else "先获取天气，为你推荐穿搭",
+                color = TextSecondary,
+                style = MaterialTheme.typography.bodyMedium
+            )
             Spacer(Modifier.height(16.dp))
-            Button(onClick = onAdd, colors = ButtonDefaults.buttonColors(containerColor = AccentTerracotta)) {
+            Button(
+                onClick = onAdd,
+                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                shape = RoundedCornerShape(24.dp)
+            ) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
-                Text("添加衣物")
+                Text("添加衣物", fontWeight = FontWeight.Bold)
             }
         }
     }
