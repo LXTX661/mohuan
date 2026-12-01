@@ -31,5 +31,7 @@ data class ClothingItem(
     /** 是否 AI 识别所得 */
     val aiRecognized: Boolean = false,
     /** 添加时间戳 */
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** 云端记录 id（0 表示尚未同步到云端） */
+    val cloudId: Long = 0
 )

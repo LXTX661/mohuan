@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mohuan.app.MohuanApp
+import com.mohuan.app.cloud.CloudSync
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
 import com.mohuan.app.data.PhotoStore
@@ -19,10 +20,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import com.mohuan.app.data.Season
 
 /**
- * 主 ViewModel：串联数据、天气、推荐、缺口分析
+ * 主 ViewModel：串联数据、天气、推荐、缺口分析、云同步
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -30,6 +33,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val weatherService = WeatherService()
     private val outfitEngine = OutfitEngine()
     private val gapEngine = GapEngine()
+    val cloud = CloudSync(application)
 
     private val _wardrobe = MutableStateFlow<List<ClothingItem>>(emptyList())
     val wardrobe: StateFlow<List<ClothingItem>> = _wardrobe.asStateFlow()
@@ -52,12 +56,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSeason = MutableStateFlow(currentSeasonByDate())
     val currentSeason: StateFlow<Season> = _currentSeason.asStateFlow()
 
+    // 登录状态（云端同步）
+    private val _isLoggedIn = MutableStateFlow(false)
+    val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
+
+    private val _syncMessage = MutableStateFlow<String?>(null)
+    val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
+        cloud.restoreSession()
+        _isLoggedIn.value = cloud.isLoggedIn
         observeWardrobe()
         // 启动时先加载缓存位置，秒开显示上次天气
         loadCachedWeather()
+        // 已登录则后台拉取云端衣物合并到本地
+        if (cloud.isLoggedIn) syncFromCloud()
     }
 
     /**
@@ -130,19 +145,133 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addItem(item: ClothingItem, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            repo.add(item)
+            val localId = repo.add(item)
             onDone()
+            // 云端同步：登录后上传照片 + 记录
+            if (cloud.isLoggedIn) {
+                val saved = item.copy(id = localId)
+                val cloudId = cloud.pushNewItem(saved)
+                if (cloudId != null && cloudId > 0) {
+                    repo.update(saved.copy(cloudId = cloudId))
+                }
+            }
         }
     }
 
     fun updateItem(item: ClothingItem) {
-        viewModelScope.launch { repo.update(item) }
+        viewModelScope.launch {
+            repo.update(item)
+            // 云端同步
+            if (cloud.isLoggedIn) {
+                cloud.pushUpdateItem(item)
+            }
+        }
     }
 
     fun deleteItem(item: ClothingItem) {
         viewModelScope.launch {
             repo.delete(item)
             PhotoStore.deleteImage(item.photoPath)
+            // 云端同步删除
+            if (cloud.isLoggedIn && item.cloudId > 0) {
+                cloud.pushDeleteItem(item.cloudId)
+            }
+        }
+    }
+
+    // ============ 云端登录与同步 ============
+
+    fun sendOtp(phone: String, onResult: (verificationId: String?, error: String?) -> Unit) {
+        viewModelScope.launch {
+            val vid = cloud.sendOtp(cloud.auth.formatPhone(phone))
+            if (vid != null) onResult(vid, null)
+            else onResult(null, "验证码发送失败，请检查手机号或稍后重试")
+        }
+    }
+
+    fun login(phone: String, verificationId: String, code: String, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            val ok = cloud.login(cloud.auth.formatPhone(phone), verificationId, code)
+            _isLoggedIn.value = cloud.isLoggedIn
+            if (ok) {
+                onResult(true, null)
+                // 登录成功后拉取云端数据合并
+                syncFromCloud()
+            } else {
+                onResult(false, "验证码错误或已过期，请重试")
+            }
+        }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            cloud.logout()
+            _isLoggedIn.value = false
+        }
+    }
+
+    /**
+     * 从云端拉取衣物合并到本地（登录后调用）。
+     * 简单策略：本地无 cloudId 的记录保留，云端记录按 cloudId 去重合并。
+     */
+    private fun syncFromCloud() {
+        viewModelScope.launch {
+            _syncMessage.value = "正在从云端同步衣物…"
+            val cloudItems = cloud.pullAll()
+            if (cloudItems.isEmpty()) {
+                _syncMessage.value = "云端暂无衣物数据"
+                return@launch
+            }
+            val local = repo.getAll()
+            val localCloudIds = local.mapNotNull { it.cloudId }.filter { it > 0 }.toSet()
+
+            for (ci in cloudItems) {
+                // 云端有、本地没有对应 cloudId → 需要下载（照片后续版本支持下载，先记录文字）
+                if (ci.id !in localCloudIds) {
+                    // 下载照片到本地
+                    val localPhotoPath = downloadPhoto(ci.photoUrl) ?: ""
+                    repo.add(
+                        ClothingItem(
+                            photoPath = localPhotoPath,
+                            category = ci.category,
+                            season = ci.season,
+                            color = ci.color,
+                            thickness = ci.thickness,
+                            isWarm = ci.isWarm,
+                            isWaterproof = ci.isWaterproof,
+                            styleTags = ci.styleTags,
+                            note = ci.note,
+                            aiRecognized = true,
+                            cloudId = ci.id
+                        )
+                    )
+                }
+            }
+            _syncMessage.value = "云端同步完成（${cloudItems.size} 件）"
+        }
+    }
+
+    /** 下载云端照片到本地，返回本地路径；失败返回空串 */
+    private suspend fun downloadPhoto(url: String): String {
+        if (url.isBlank()) return ""
+        return withContext(Dispatchers.IO) {
+            try {
+                val fullUrl = if (url.startsWith("http")) url else "https://mohuan.app.workbuddy.host/.cloud/storage/v1/object/public/" + url
+                val conn = java.net.URL(fullUrl).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("x-wb-webapp-access-key", "wbpk_dfk5Q9U4hM4Tq6sARpkIZF_IxcvWKzeYorXkGoU5GUjkH48ppPBY8Eg")
+                if (conn.responseCode != 200) return@withContext ""
+                val bytes = conn.inputStream.use { it.readBytes() }
+                val dir = java.io.File(getApplication<Application>().filesDir, "wardrobe_photos")
+                if (!dir.exists()) dir.mkdirs()
+                val name = "IMG_${System.currentTimeMillis()}.jpg"
+                val target = java.io.File(dir, name)
+                target.writeBytes(bytes)
+                target.absolutePath
+            } catch (e: Exception) {
+                ""
+            }
         }
     }
 

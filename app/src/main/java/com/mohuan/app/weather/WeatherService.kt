@@ -92,31 +92,53 @@ class WeatherService {
     }
 
     /**
-     * 按城市名搜索经纬度（Open-Meteo Geocoding 免 Key）
+     * 按城市名搜索经纬度。
+     * 优先使用内置中国城市表（快、准、离线可用，避免 Open-Meteo 对中国城市同名混淆），
+     * 仅当本地表无匹配时才回退到 Open-Meteo Geocoding（并过滤出中国结果）。
      */
     suspend fun searchCity(name: String): List<GeoResult> = withContext(Dispatchers.IO) {
+        val kw = name.trim()
+        if (kw.isEmpty()) return@withContext emptyList()
+
+        // 1. 优先本地城市表
+        val local = CityDatabase.search(kw, limit = 8)
+        if (local.isNotEmpty()) {
+            return@withContext local.map {
+                GeoResult(
+                    cityName = it.fullName,
+                    latitude = it.latitude,
+                    longitude = it.longitude,
+                    province = it.province
+                )
+            }
+        }
+
+        // 2. 回退到 Open-Meteo Geocoding（仅保留中国结果）
         val url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
-            java.net.URLEncoder.encode(name, "UTF-8") +
-            "&count=5&language=zh&format=json"
+            java.net.URLEncoder.encode(kw, "UTF-8") +
+            "&count=20&language=zh&format=json"
         try {
             val json = fetchJson(url) ?: return@withContext emptyList()
             val arr = json.optJSONArray("results") ?: JSONArray()
             val list = mutableListOf<GeoResult>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                // 只保留中国大陆结果（country_code=CN），避免匹配到台湾/海外同名
+                if (o.optString("country_code") != "CN") continue
                 val nm = o.optString("name")
-                val country = o.optString("country")
                 val admin = o.optString("admin1")
-                val full = listOf(nm, admin, country).filter { it.isNotBlank() }.joinToString(" ")
+                val country = o.optString("country")
+                val full = listOf(nm, admin).filter { it.isNotBlank() }.joinToString(" ")
                 list.add(
                     GeoResult(
                         cityName = full,
                         latitude = o.optDouble("latitude"),
-                        longitude = o.optDouble("longitude")
+                        longitude = o.optDouble("longitude"),
+                        province = admin
                     )
                 )
             }
-            list
+            list.distinctBy { it.cityName }
         } catch (e: Exception) {
             emptyList()
         }

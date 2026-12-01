@@ -1,0 +1,127 @@
+package com.mohuan.app.cloud
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.mohuan.app.data.ClothingItem
+
+/**
+ * 云同步管理器：负责登录状态持久化 + 衣物数据的云端同步编排。
+ *
+ * - 登录后 token 存 SharedPreferences，卸载重装后同一账号自动恢复
+ * - 新增/编辑/删除衣物时同步到云端
+ * - 登录后首次从云端拉取合并到本地
+ */
+class CloudSync(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("mohuan_cloud", Context.MODE_PRIVATE)
+
+    val client = CloudClient()
+    val auth = CloudAuth(client)
+    val wardrobe = CloudWardrobe(client)
+
+    /** 是否已登录（有 token） */
+    val isLoggedIn: Boolean
+        get() = client.accessToken != null
+
+    /** 已登录手机号 */
+    val loggedPhone: String
+        get() = prefs.getString("phone", "") ?: ""
+
+    /** 启动时恢复已保存的登录状态 */
+    fun restoreSession() {
+        val token = prefs.getString("access_token", null)
+        val uid = prefs.getString("user_id", null)
+        if (!token.isNullOrBlank()) {
+            client.accessToken = token
+            client.userId = uid
+        }
+    }
+
+    fun saveSession(phone: String) {
+        prefs.edit()
+            .putString("access_token", client.accessToken)
+            .putString("user_id", client.userId)
+            .putString("phone", phone)
+            .apply()
+    }
+
+    fun clearSession() {
+        prefs.edit().clear().apply()
+        client.accessToken = null
+        client.userId = null
+    }
+
+    /** 发送验证码 */
+    suspend fun sendOtp(phone: String): String? = auth.sendOtp(phone)
+
+    /** 校验验证码并登录 */
+    suspend fun login(phone: String, verificationId: String, code: String): Boolean {
+        val token = auth.verifyAndSignIn(phone, verificationId, code)
+        if (token != null) {
+            saveSession(phone)
+            return true
+        }
+        return false
+    }
+
+    /** 退出登录 */
+    suspend fun logout() {
+        auth.signOut()
+        clearSession()
+    }
+
+    // ============ 衣物同步 ============
+
+    /** 上传照片并新增云端记录，返回云端 id */
+    suspend fun pushNewItem(item: ClothingItem): Long? {
+        if (!isLoggedIn) return null
+        // 1. 上传照片
+        val fileName = item.photoPath.substringAfterLast('/').ifBlank { "photo.jpg" }
+        val photoUrl = wardrobe.uploadPhoto(item.photoPath, fileName) ?: ""
+        // 2. 新增记录
+        val cloudItem = CloudWardrobe.CloudItem(
+            id = 0,
+            category = item.category,
+            season = item.season,
+            color = item.color,
+            thickness = item.thickness,
+            isWarm = item.isWarm,
+            isWaterproof = item.isWaterproof,
+            styleTags = item.styleTags,
+            note = item.note,
+            photoUrl = photoUrl
+        )
+        return wardrobe.insert(cloudItem)
+    }
+
+    /** 更新云端记录（照片可选重传） */
+    suspend fun pushUpdateItem(item: ClothingItem): Boolean {
+        if (!isLoggedIn || item.cloudId <= 0) return false
+        val cloudItem = CloudWardrobe.CloudItem(
+            id = item.cloudId,
+            category = item.category,
+            season = item.season,
+            color = item.color,
+            thickness = item.thickness,
+            isWarm = item.isWarm,
+            isWaterproof = item.isWaterproof,
+            styleTags = item.styleTags,
+            note = item.note,
+            photoUrl = ""
+        )
+        return wardrobe.update(item.cloudId, cloudItem)
+    }
+
+    /** 删除云端记录 */
+    suspend fun pushDeleteItem(cloudId: Long): Boolean {
+        if (!isLoggedIn || cloudId <= 0) return false
+        return wardrobe.delete(cloudId)
+    }
+
+    /** 拉取云端所有衣物 */
+    suspend fun pullAll(): List<CloudWardrobe.CloudItem> {
+        if (!isLoggedIn) return emptyList()
+        return wardrobe.fetchAll()
+    }
+}

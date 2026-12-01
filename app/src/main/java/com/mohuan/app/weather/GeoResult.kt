@@ -6,5 +6,6 @@ package com.mohuan.app.weather
 data class GeoResult(
     val cityName: String,
     val latitude: Double,
-    val longitude: Double
+    val longitude: Double,
+    val province: String = ""   // 省份（用于区分同名城市，如"海口 海南"）
 )

@@ -34,9 +34,12 @@ import com.mohuan.app.ui.vm.MainViewModel
 fun WardrobeScreen(
     vm: MainViewModel,
     onAdd: () -> Unit,
+    onLogin: () -> Unit,
+    isLoggedIn: Boolean,
     onItemClick: (ClothingItem) -> Unit
 ) {
     val wardrobe by vm.wardrobe.collectAsState()
+    val syncMessage by vm.syncMessage.collectAsState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -55,11 +58,43 @@ fun WardrobeScreen(
                 Text("我的衣橱", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 Text("共 ${wardrobe.size} 件衣物", fontSize = 13.sp, color = TextSecondary)
             }
+            // 云同步登录按钮
+            IconButton(
+                onClick = onLogin,
+                modifier = Modifier.background(
+                    if (isLoggedIn) AccentSage.copy(alpha = 0.2f) else WarmCard,
+                    RoundedCornerShape(14.dp)
+                )
+            ) {
+                Icon(
+                    if (isLoggedIn) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
+                    contentDescription = "云同步",
+                    tint = if (isLoggedIn) AccentSage else TextSecondary
+                )
+            }
             IconButton(
                 onClick = onAdd,
                 modifier = Modifier.background(AccentOrange, RoundedCornerShape(14.dp))
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "添加衣物", tint = androidx.compose.ui.graphics.Color.White)
+            }
+        }
+
+        // 登录状态提示条
+        if (isLoggedIn) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AccentSage, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    syncMessage ?: "已登录，衣物自动同步到云端",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
             }
         }
 

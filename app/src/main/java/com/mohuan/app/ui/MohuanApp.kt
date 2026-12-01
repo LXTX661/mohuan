@@ -22,6 +22,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mohuan.app.ui.screens.AddClothingScreen
 import com.mohuan.app.ui.screens.ClothingDetailScreen
 import com.mohuan.app.ui.screens.GapScreen
+import com.mohuan.app.ui.screens.LoginScreen
 import com.mohuan.app.ui.screens.OutfitScreen
 import com.mohuan.app.ui.screens.WardrobeScreen
 import com.mohuan.app.ui.theme.*
@@ -33,6 +34,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Gap : Screen("gap", "缺口", Icons.Filled.ShoppingBag)
     object Add : Screen("add", "添加", Icons.Filled.Style)
     object Detail : Screen("detail/{itemId}/{index}", "详情", Icons.Filled.Checkroom)
+    object Login : Screen("login", "登录", Icons.Filled.CloudUpload)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
@@ -47,6 +49,7 @@ fun MohuanApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isDetail = currentRoute == Screen.Detail.route
+    val isFullScreen = isDetail || currentRoute == Screen.Login.route
 
     // App 启动后后台静默刷新定位（发现位置变化自动更新天气，不打断用户）
     LaunchedEffect(Unit) {
@@ -56,13 +59,13 @@ fun MohuanApp(
     Scaffold(
         containerColor = WarmBeige,
         bottomBar = {
-            if (!isDetail) BottomBar(navController)
+            if (!isFullScreen) BottomBar(navController)
         }
     ) { padding ->
         NavHost(
             navController = navController,
             startDestination = Screen.Outfit.route,
-            modifier = if (isDetail) Modifier.padding(0.dp) else Modifier.padding(padding)
+            modifier = if (isFullScreen) Modifier.padding(0.dp) else Modifier.padding(padding)
         ) {
             composable(Screen.Outfit.route) {
                 OutfitScreen(
@@ -73,9 +76,12 @@ fun MohuanApp(
             }
             composable(Screen.Wardrobe.route) {
                 val wardrobe by vm.wardrobe.collectAsState()
+                val isLoggedIn by vm.isLoggedIn.collectAsState()
                 WardrobeScreen(
                     vm,
                     onAdd = { navController.navigate(Screen.Add.route) },
+                    onLogin = { navController.navigate(Screen.Login.route) },
+                    isLoggedIn = isLoggedIn,
                     onItemClick = { item ->
                         val idx = wardrobe.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                         navController.navigate("detail/${item.id}/$idx")
@@ -90,6 +96,13 @@ fun MohuanApp(
                     vm,
                     onBack = { navController.popBackStack() },
                     onRequestCamera = onRequestCamera
+                )
+            }
+            composable(Screen.Login.route) {
+                LoginScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() },
+                    onLoginSuccess = { navController.popBackStack() }
                 )
             }
             composable(Screen.Detail.route) { backStackEntry ->
