@@ -97,12 +97,14 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
     val executor = remember { Executors.newSingleThreadExecutor() }
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
 
-    // 取景器
+    // 取景器（关闭自动镜像，取景画面与成片一致，不做左右翻转）
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             PreviewView(ctx).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
+                // 显式关闭预览镜像，避免取景/成片左右翻转
+                setMirrorMode(PreviewView.MirrorMode.MIRROR_MODE_OFF)
             }.also { previewView = it }
         }
     )

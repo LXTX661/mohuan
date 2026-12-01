@@ -95,22 +95,23 @@ class CloudAuth(private val client: CloudClient) {
             .ifBlank { verifyJson.optString("token", "") }
         if (verificationToken.isBlank()) return null
 
-        // 2. 用 verification_token 登录
+        // 2. 用 verification_token 登录（手机验证码登录只需 verification_token，不需要 username）
         val signInBody = JSONObject().apply {
-            put("username", phone)
             put("verification_token", verificationToken)
         }
         val signInResp = client.post(CloudConfig.AUTH_PATH + "/v1/signin", signInBody, withAuth = false)
         if (!signInResp.isSuccess) return null
         val sessionJson = signInResp.json() ?: return null
 
-        // 提取 access_token 和 user id
+        // 提取 access_token 和 user id（CloudBase 返回 token_type + access_token + refresh_token + sub）
         val accessToken = sessionJson.optString("access_token", "")
             .ifBlank { sessionJson.optString("accessToken", "") }
         if (accessToken.isBlank()) return null
 
+        // 用户 id：优先取 user.id，其次取 sub 字段
         val userObj = sessionJson.optJSONObject("user")
-        val uid = userObj?.optString("id", "") ?: ""
+        val uid = userObj?.optString("id", "")
+            .ifBlank { sessionJson.optString("sub", "") }
 
         client.accessToken = accessToken
         client.userId = uid.ifBlank { null }
