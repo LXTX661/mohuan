@@ -44,7 +44,7 @@ fun AddClothingScreen(
     var isWarm by remember { mutableStateOf(false) }
     var isWaterproof by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    var styleTags by remember { mutableStateOf("") }
+    var selectedStyles by remember { mutableStateOf(setOf<String>()) }
     var aiRecognized by remember { mutableStateOf(false) }
     var recognizing by remember { mutableStateOf(false) }
     var recognitionHint by remember { mutableStateOf<String?>(null) }
@@ -66,8 +66,10 @@ fun AddClothingScreen(
                 thickness = result.thickness
                 isWarm = result.isWarm
                 isWaterproof = result.isWaterproof
+                if (result.styleTags.isNotEmpty()) selectedStyles = result.styleTags.toSet()
                 aiRecognized = true
-                recognitionHint = "已自动识别：${result.category.label} · ${result.color.label} · ${result.season.label}"
+                val styleText = if (result.styleTags.isNotEmpty()) " · ${result.styleTags.joinToString("/")}" else ""
+                recognitionHint = "已自动识别：${result.category.label} · ${result.color.label} · ${result.season.label}$styleText"
             } else {
                 recognitionHint = "识别未成功，请手动选择（可检查网络）"
             }
@@ -219,14 +221,8 @@ fun AddClothingScreen(
                 }
             }
 
-            // 风格标签
-            OutlinedTextField(
-                value = styleTags,
-                onValueChange = { styleTags = it },
-                label = { Text("风格标签（逗号分隔，如 休闲,正式）") },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
+            // 风格标签（预设多选）
+            StyleTagsSelector(selectedStyles) { selectedStyles = it }
 
             // 备注
             OutlinedTextField(
@@ -250,7 +246,7 @@ fun AddClothingScreen(
                             thickness = thickness,
                             isWarm = isWarm,
                             isWaterproof = isWaterproof,
-                            styleTags = styleTags,
+                            styleTags = selectedStyles.joinToString(","),
                             note = note,
                             aiRecognized = aiRecognized
                         )
@@ -267,6 +263,53 @@ fun AddClothingScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/**
+ * 风格标签多选组件：预设风格词表，可多选、可手动取消
+ */
+@Composable
+private fun StyleTagsSelector(
+    selected: Set<String>,
+    onSelect: (Set<String>) -> Unit
+) {
+    val styles = CloudVisionRecognizer.STYLE_PRESETS
+    Column {
+        Text("风格（可多选）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        // 用 FlowRow 式布局：手动分行（每行 5 个）
+        styles.chunked(5).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { style ->
+                    val isSelected = style in selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(
+                                if (isSelected) AccentTerracotta else WarmCard,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                onSelect(
+                                    if (isSelected) selected - style else selected + style
+                                )
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            style,
+                            color = if (isSelected) androidx.compose.ui.graphics.Color.White else TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+                repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

@@ -41,9 +41,15 @@ class CloudVisionRecognizer : ClothingRecognizer {
         private const val ZHIPU_MODEL = "glm-4v-flash"
         private const val QWEN_MODEL = "qwen-vl-plus"
 
+        /** 预设风格词表（识别与 UI 共用） */
+        val STYLE_PRESETS = listOf(
+            "休闲", "通勤", "商务", "运动", "街头", "复古", "甜美", "优雅",
+            "简约", "潮流", "学院", "度假", "民族风", "户外", "正装"
+        )
+
         private val PROMPT = """
 你是一个专业的服装识别助手。请识别这张图片中的衣物，只返回一个 JSON 对象（不要任何多余文字），格式如下：
-{"category":"上装","season":"冬季","color":"黑色","thickness":"厚","warm":true,"waterproof":false}
+{"category":"上装","season":"冬季","color":"黑色","thickness":"厚","warm":true,"waterproof":false,"style":["休闲","通勤"]}
 
 字段取值约束：
 - category：必须是「上装/外套/下装/连衣裙/鞋子/配饰」之一
@@ -52,6 +58,7 @@ class CloudVisionRecognizer : ClothingRecognizer {
 - thickness：必须是「薄/适中/厚」之一
 - warm：是否保暖（羽绒服、棉服、毛衣等为 true）
 - waterproof：是否防水（雨衣、皮靴、防水面料等为 true）
+- style：风格标签数组，从以下词表中选 1-3 个最贴合的：「休闲/通勤/商务/运动/街头/复古/甜美/优雅/简约/潮流/学院/度假/民族风/户外/正装」，没有明显风格就返回["休闲"]
 
 只输出 JSON，不要解释。
 """.trimIndent()
@@ -169,6 +176,17 @@ class CloudVisionRecognizer : ClothingRecognizer {
         val isWarm = json.optBoolean("warm", false)
         val isWaterproof = json.optBoolean("waterproof", false)
 
+        // 解析风格标签数组
+        val styleTags = mutableListOf<String>()
+        val styleArr = json.optJSONArray("style")
+        if (styleArr != null) {
+            for (i in 0 until styleArr.length()) {
+                val s = styleArr.optString(i).trim()
+                if (s.isNotBlank() && STYLE_PRESETS.contains(s)) styleTags.add(s)
+            }
+        }
+        if (styleTags.isEmpty()) styleTags.add("休闲")
+
         return RecognitionResult(
             category = category,
             season = season,
@@ -176,6 +194,7 @@ class CloudVisionRecognizer : ClothingRecognizer {
             thickness = thickness,
             isWarm = isWarm,
             isWaterproof = isWaterproof,
+            styleTags = styleTags,
             confidence = 1f
         )
     }

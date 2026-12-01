@@ -95,6 +95,7 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lensFacing by remember { mutableStateOf(CameraSelector.LENS_FACING_BACK) }
     val executor = remember { Executors.newSingleThreadExecutor() }
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
 
     // 取景器
     AndroidView(
@@ -102,34 +103,35 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
         factory = { ctx ->
             PreviewView(ctx).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
-            }
-        },
-        update = { previewView ->
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-            cameraProviderFuture.addListener({
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-                val capture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-                imageCapture = capture
-
-                try {
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.Builder().requireLensFacing(lensFacing).build(),
-                        preview,
-                        capture
-                    )
-                } catch (e: Exception) {
-                    // 绑定失败忽略
-                }
-            }, ContextCompat.getMainExecutor(context))
+            }.also { previewView = it }
         }
     )
+
+    // 响应 lensFacing 变化重新绑定相机（修复切换前后摄像头无反应）
+    LaunchedEffect(lensFacing, previewView) {
+        val pv = previewView ?: return@LaunchedEffect
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        val cameraProvider = cameraProviderFuture.get()
+        val preview = Preview.Builder().build().also {
+            it.setSurfaceProvider(pv.surfaceProvider)
+        }
+        val capture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+        imageCapture = capture
+
+        try {
+            cameraProvider.unbindAll()
+            cameraProvider.bindToLifecycle(
+                lifecycleOwner,
+                CameraSelector.Builder().requireLensFacing(lensFacing).build(),
+                preview,
+                capture
+            )
+        } catch (e: Exception) {
+            // 绑定失败忽略
+        }
+    }
 
     // 底部控制栏
     Row(

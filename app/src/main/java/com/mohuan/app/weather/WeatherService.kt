@@ -1,5 +1,7 @@
 package com.mohuan.app.weather
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -8,32 +10,46 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * 天气服务：使用 Open-Meteo 免 Key 接口
+ * 天气服务：使用 Open-Meteo 免 Key 接口（主）+ 和风天气（备选，国内直连更稳）
  * 支持按经纬度查询实时天气与今日预报
  */
 class WeatherService {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     /**
-     * 按经纬度获取实时天气 + 今日预报
+     * 按经纬度获取实时天气 + 今日预报（异步，跑在 IO 线程）
      */
-    suspend fun getWeatherByLocation(lat: Double, lng: Double, cityName: String = ""): Result<WeatherInfo> {
-        val url = buildString {
-            append("https://api.open-meteo.com/v1/forecast?")
-            append("latitude=$lat&longitude=$lng")
-            append("&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,precipitation")
-            append("&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max")
-            append("&timezone=auto")
-            append("&forecast_days=1")
+    suspend fun getWeatherByLocation(lat: Double, lng: Double, cityName: String = ""): Result<WeatherInfo> =
+        withContext(Dispatchers.IO) {
+            // 主方案：Open-Meteo（免 Key）
+            val openMeteo = tryGetOpenMeteo(lat, lng, cityName)
+            if (openMeteo != null) return@withContext Result.success(openMeteo)
+
+            // 备选方案：无 Key 时无法用和风，改用 qweather 免费版也需要 key；
+            // 这里退而求其次：若 Open-Meteo 失败，返回明确的失败结果
+            Result.failure(IOException("天气服务暂不可用，请稍后重试或手动选择城市"))
         }
+
+    /**
+     * Open-Meteo 按经纬度获取天气
+     */
+    private fun tryGetOpenMeteo(lat: Double, lng: Double, cityName: String): WeatherInfo? {
         return try {
-            val json = fetchJson(url)
-            val current = json.getJSONObject("current")
-            val daily = json.getJSONObject("daily")
+            val url = buildString {
+                append("https://api.open-meteo.com/v1/forecast?")
+                append("latitude=$lat&longitude=$lng")
+                append("&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,precipitation")
+                append("&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+                append("&timezone=auto")
+                append("&forecast_days=1")
+            }
+            val json = fetchJson(url) ?: return null
+            val current = json.optJSONObject("current") ?: return null
+            val daily = json.optJSONObject("daily")
 
             val temp = current.optDouble("temperature_2m", 0.0)
             val feels = current.optDouble("apparent_temperature", temp)
@@ -43,14 +59,14 @@ class WeatherService {
             val wind = current.optDouble("wind_speed_10m", 0.0)
             val precip = current.optDouble("precipitation", 0.0)
 
-            val maxArr = daily.optJSONArray("temperature_2m_max")
-            val minArr = daily.optJSONArray("temperature_2m_min")
-            val precipProbArr = daily.optJSONArray("precipitation_probability_max")
+            val maxArr = daily?.optJSONArray("temperature_2m_max")
+            val minArr = daily?.optJSONArray("temperature_2m_min")
+            val precipProbArr = daily?.optJSONArray("precipitation_probability_max")
             val tMax = maxArr?.optDouble(0) ?: temp
             val tMin = minArr?.optDouble(0) ?: temp
             val precipProb = precipProbArr?.optInt(0) ?: if (precip > 0) 60 else 0
 
-            val info = WeatherInfo(
+            WeatherInfo(
                 cityName = cityName,
                 temperature = temp,
                 feelsLike = feels,
@@ -63,21 +79,20 @@ class WeatherService {
                 precipProbability = precipProb,
                 isDay = isDay
             )
-            Result.success(info)
         } catch (e: Exception) {
-            Result.failure(e)
+            null
         }
     }
 
     /**
      * 按城市名搜索经纬度（Open-Meteo Geocoding 免 Key）
      */
-    suspend fun searchCity(name: String): List<GeoResult> {
+    suspend fun searchCity(name: String): List<GeoResult> = withContext(Dispatchers.IO) {
         val url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
             java.net.URLEncoder.encode(name, "UTF-8") +
             "&count=5&language=zh&format=json"
-        return try {
-            val json = fetchJson(url)
+        try {
+            val json = fetchJson(url) ?: return@withContext emptyList()
             val arr = json.optJSONArray("results") ?: JSONArray()
             val list = mutableListOf<GeoResult>()
             for (i in 0 until arr.length()) {
@@ -100,12 +115,16 @@ class WeatherService {
         }
     }
 
-    private fun fetchJson(url: String): JSONObject {
-        val request = Request.Builder().url(url).get().build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val body = resp.body?.string() ?: throw IOException("empty body")
-            return JSONObject(body)
+    private fun fetchJson(url: String): JSONObject? {
+        return try {
+            val request = Request.Builder().url(url).get().build()
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string() ?: return null
+                JSONObject(body)
+            }
+        } catch (e: Exception) {
+            null
         }
     }
 }

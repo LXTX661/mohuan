@@ -14,5 +14,7 @@ data class RecognitionResult(
     val thickness: String = "适中",
     val isWarm: Boolean = false,
     val isWaterproof: Boolean = false,
+    /** 识别出的风格标签列表（如 ["休闲","通勤"]） */
+    val styleTags: List<String> = emptyList(),
     val confidence: Float = 0f
 )

@@ -107,10 +107,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _weather.value = w
                     _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
                 }.onFailure {
-                    _error.value = "获取天气失败，请检查网络或手动选择城市"
+                    _error.value = "已定位到 ${geo.cityName}，但天气数据获取失败，请检查网络后重试"
                 }
             } else {
-                _error.value = "定位失败，请开启定位权限或手动选择城市"
+                _error.value = "定位失败，请确保已开启定位服务（GPS/网络定位）后重试"
             }
             _loading.value = false
         }
