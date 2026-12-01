@@ -97,14 +97,12 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
     val executor = remember { Executors.newSingleThreadExecutor() }
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
 
-    // 取景器（关闭自动镜像，取景画面与成片一致，不做左右翻转）
+    // 取景器
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             PreviewView(ctx).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
-                // 显式关闭预览镜像，避免取景/成片左右翻转
-                setMirrorMode(PreviewView.MirrorMode.MIRROR_MODE_OFF)
             }.also { previewView = it }
         }
     )
@@ -168,12 +166,18 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
                 .clickable {
                     val capture = imageCapture ?: return@clickable
                     val file = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
+                    // 记录本次拍摄所用摄像头，用于拍完后决定是否镜像校正
+                    val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
                     val outputOptions = ImageCapture.OutputFileOptions.Builder(file).build()
                     capture.takePicture(
                         outputOptions,
                         executor,
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                // 前置摄像头成片做水平翻转，取消自动镜像
+                                if (isFront) {
+                                    mirrorJpegHorizontal(file)
+                                }
                                 val savedPath = PhotoStore.saveFile(context, file)
                                 onPhotoTaken(savedPath)
                             }
@@ -195,5 +199,29 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
 
         // 占位保持对称
         Spacer(Modifier.size(48.dp))
+    }
+}
+
+/**
+ * 对 JPEG 图片做水平镜像翻转（左右翻转），用于取消前置摄像头自动镜像。
+ * 直接读取源文件、翻转像素、写回同一文件。
+ */
+private fun mirrorJpegHorizontal(file: File) {
+    try {
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+        }
+        val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts) ?: return
+        val matrix = android.graphics.Matrix().apply {
+            postScale(-1f, 1f, src.width / 2f, src.height / 2f)
+        }
+        val mirrored = android.graphics.Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        if (mirrored != src) src.recycle()
+        file.outputStream().use { out ->
+            mirrored.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        mirrored.recycle()
+    } catch (e: Exception) {
+        // 翻转失败则保留原图
     }
 }

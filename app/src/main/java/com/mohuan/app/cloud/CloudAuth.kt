@@ -110,7 +110,7 @@ class CloudAuth(private val client: CloudClient) {
 
         // 用户 id：优先取 user.id，其次取 sub 字段
         val userObj = sessionJson.optJSONObject("user")
-        val uid = userObj?.optString("id", "")
+        val uid = (userObj?.optString("id", "") ?: "")
             .ifBlank { sessionJson.optString("sub", "") }
 
         client.accessToken = accessToken
