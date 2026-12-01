@@ -3,6 +3,7 @@ package com.mohuan.app.ui
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checkroom
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material3.*
@@ -34,7 +35,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Gap : Screen("gap", "缺口", Icons.Filled.ShoppingBag)
     object Add : Screen("add", "添加", Icons.Filled.Style)
     object Detail : Screen("detail/{itemId}/{index}", "详情", Icons.Filled.Checkroom)
-    object Login : Screen("login", "登录", Icons.Filled.CloudUpload)
+    object Login : Screen("login", "登录", Icons.Filled.Cloud)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)

@@ -52,17 +52,16 @@ class CloudWardrobe(private val client: CloudClient) {
         val resp = client.postRaw(path, contentType, bytes)
         if (!resp.isSuccess) return null
 
-        // Supabase Storage 上传成功返回 Key 或 Id，公开 URL 拼法：{endpoint}/storage/v1/object/public/{bucket}/{path}
-        // workbuddy 云服务封装后，尝试从响应取 url，否则用返回的 key 拼
+        // Supabase Storage 上传成功返回 Key 或 Id；workbuddy 云服务封装后尝试从响应取 url/key
         val json = resp.json()
+        val returnedUrl = json?.optString("url", "")
         val returnedKey = json?.optString("Key", "")
             ?.ifBlank { json?.optString("key", "") }
-        val returnedUrl = json?.optString("url", "")
-        if (returnedUrl.isNotBlank()) return returnedUrl
-        if (returnedKey.isNotBlank()) return returnedKey
+        if (!returnedUrl.isNullOrBlank()) return returnedUrl
+        if (!returnedKey.isNullOrBlank()) return returnedKey
 
         // 兜底：返回相对路径 key
-        return "$photoPrefix()/$safeName"
+        return "${photoPrefix()}/$safeName"
     }
 
     /**
