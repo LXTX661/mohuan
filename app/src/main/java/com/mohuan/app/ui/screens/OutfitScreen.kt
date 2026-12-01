@@ -5,8 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -16,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,6 +29,11 @@ import com.mohuan.app.data.Season
 import com.mohuan.app.recommend.Outfit
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
+import com.mohuan.app.weather.GeoResult
+import com.mohuan.app.weather.WeatherService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,6 +185,12 @@ private fun HeroHeader(
                     HeroMetric("今日", "${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃")
                     HeroMetric("湿度", "${weather.humidity}%")
                     HeroMetric("降水", "${weather.precipProbability}%")
+                }
+
+                // 降水/异常天气时间线
+                if (weather.hasPrecipTimeline) {
+                    Spacer(Modifier.height(18.dp))
+                    PrecipTimeline(weather)
                 }
             } else if (error != null) {
                 Text(error, color = Color.White, fontSize = 14.sp)
@@ -397,17 +412,82 @@ private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean) {
 @Composable
 private fun CityInputDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf<List<GeoResult>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    val weatherService = remember { WeatherService() }
+
+    // 输入防抖：停顿 300ms 后触发城市联想
+    fun onTextChange(value: String) {
+        text = value
+        searchJob?.cancel()
+        if (value.isBlank()) {
+            suggestions = emptyList()
+            searching = false
+            return
+        }
+        searching = true
+        searchJob = scope.launch {
+            delay(300)
+            val result = weatherService.searchCity(value.trim())
+            suggestions = result
+            searching = false
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("切换城市") },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text("输入城市名，如 北京") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { onTextChange(it) },
+                    label = { Text("输入城市名，如 北京") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                // 联想提示列表
+                if (searching) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentTerracotta)
+                        Spacer(Modifier.width(8.dp))
+                        Text("搜索中…", color = TextSecondary, fontSize = 13.sp)
+                    }
+                } else if (suggestions.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        suggestions.forEach { s ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        text = s.cityName
+                                        suggestions = emptyList()
+                                        onConfirm(s.cityName)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = AccentSage, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(s.cityName, fontSize = 14.sp, color = TextPrimary)
+                            }
+                            HorizontalDivider(color = DividerColor, thickness = 0.5.dp)
+                        }
+                    }
+                } else if (text.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("未找到匹配城市，请检查输入", color = TextSecondary, fontSize = 12.sp)
+                }
+            }
         },
         confirmButton = {
             Button(
@@ -420,4 +500,95 @@ private fun CityInputDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) 
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+}
+
+/**
+ * 降水/异常天气时间线：展示当天降水时间段（几点到几点），在 24 小时轴上高亮显示
+ */
+@Composable
+private fun PrecipTimeline(weather: com.mohuan.app.weather.WeatherInfo) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Umbrella, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("降水时间", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // 24 小时横向时间轴（带高亮降水区间）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+        ) {
+            Column {
+                // 轨道：用 BoxWithConstraints 按小时比例高亮降水区间
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                ) {
+                    val trackWidthPx = constraints.maxWidth
+                    // 背景轨道
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .background(Color.White.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
+                    )
+                    // 高亮降水区间
+                    weather.precipSegments.forEach { seg ->
+                        val startFrac = (seg.startHour.toFloat() / 24f).coerceIn(0f, 1f)
+                        val endFrac = ((seg.endHour + 1).toFloat() / 24f).coerceIn(0f, 1f)
+                        val startPx = startFrac * trackWidthPx
+                        val widthPx = ((endFrac - startFrac) * trackWidthPx).coerceAtLeast(8f)
+                        Box(
+                            modifier = Modifier
+                                .offset(x = with(LocalDensity.current) { startPx.toDp() })
+                                .width(with(LocalDensity.current) { widthPx.toDp() })
+                                .height(8.dp)
+                                .background(AccentOrange, RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                // 刻度：0、6、12、18、24
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("0", "6", "12", "18", "24").forEach { t ->
+                        Text(
+                            t + "时",
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // 各降水时间段标签
+        weather.precipSegments.forEach { seg ->
+            val label = "${seg.startHour}时 ~ ${seg.endHour}时"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.WaterDrop, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "$label ${seg.condition.label} · 降水概率最高 ${seg.maxProb}%",
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
 }

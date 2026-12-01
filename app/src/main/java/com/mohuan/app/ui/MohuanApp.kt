@@ -8,9 +8,11 @@ import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -18,6 +20,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mohuan.app.ui.screens.AddClothingScreen
+import com.mohuan.app.ui.screens.ClothingDetailScreen
 import com.mohuan.app.ui.screens.GapScreen
 import com.mohuan.app.ui.screens.OutfitScreen
 import com.mohuan.app.ui.screens.WardrobeScreen
@@ -29,6 +32,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Wardrobe : Screen("wardrobe", "衣橱", Icons.Filled.Checkroom)
     object Gap : Screen("gap", "缺口", Icons.Filled.ShoppingBag)
     object Add : Screen("add", "添加", Icons.Filled.Style)
+    object Detail : Screen("detail/{itemId}/{index}", "详情", Icons.Filled.Checkroom)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
@@ -40,6 +44,9 @@ fun MohuanApp(
     onRequestCamera: (afterGrant: () -> Unit) -> Unit = { it() }
 ) {
     val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val isDetail = currentRoute == Screen.Detail.route
 
     // App 启动后后台静默刷新定位（发现位置变化自动更新天气，不打断用户）
     LaunchedEffect(Unit) {
@@ -49,13 +56,13 @@ fun MohuanApp(
     Scaffold(
         containerColor = WarmBeige,
         bottomBar = {
-            BottomBar(navController)
+            if (!isDetail) BottomBar(navController)
         }
     ) { padding ->
         NavHost(
             navController = navController,
             startDestination = Screen.Outfit.route,
-            modifier = Modifier.padding(padding)
+            modifier = if (isDetail) Modifier.padding(0.dp) else Modifier.padding(padding)
         ) {
             composable(Screen.Outfit.route) {
                 OutfitScreen(
@@ -65,7 +72,15 @@ fun MohuanApp(
                 )
             }
             composable(Screen.Wardrobe.route) {
-                WardrobeScreen(vm, onAdd = { navController.navigate(Screen.Add.route) })
+                val wardrobe by vm.wardrobe.collectAsState()
+                WardrobeScreen(
+                    vm,
+                    onAdd = { navController.navigate(Screen.Add.route) },
+                    onItemClick = { item ->
+                        val idx = wardrobe.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                        navController.navigate("detail/${item.id}/$idx")
+                    }
+                )
             }
             composable(Screen.Gap.route) {
                 GapScreen(vm)
@@ -75,6 +90,16 @@ fun MohuanApp(
                     vm,
                     onBack = { navController.popBackStack() },
                     onRequestCamera = onRequestCamera
+                )
+            }
+            composable(Screen.Detail.route) { backStackEntry ->
+                val index = backStackEntry.arguments?.getString("index")?.toIntOrNull() ?: 0
+                val wardrobe by vm.wardrobe.collectAsState()
+                ClothingDetailScreen(
+                    vm = vm,
+                    items = wardrobe,
+                    initialIndex = index.coerceIn(0, (wardrobe.size - 1).coerceAtLeast(0)),
+                    onBack = { navController.popBackStack() }
                 )
             }
         }

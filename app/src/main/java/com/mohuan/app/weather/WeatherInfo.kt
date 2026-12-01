@@ -1,6 +1,32 @@
 package com.mohuan.app.weather
 
 /**
+ * 逐小时天气数据（用于降水时间线）
+ */
+data class HourlyWeather(
+    val time: String,          // 小时标签，如 "08时" / "14时"
+    val weatherCode: Int,      // WMO 天气代码
+    val precipProb: Int,       // 降水概率 %
+    val precipitation: Double  // 降水量 mm
+) {
+    val condition: WeatherCondition
+        get() = WeatherCondition.fromCode(weatherCode)
+    val hasPrecip: Boolean
+        get() = condition.isRainy || condition.isSnowy || condition == WeatherCondition.FOG ||
+            precipProb >= 30 || precipitation > 0.0
+}
+
+/**
+ * 降水/异常天气时间段（用于时间线展示）
+ */
+data class PrecipSegment(
+    val startHour: Int,   // 起始小时 0-23
+    val endHour: Int,     // 结束小时 0-23
+    val maxProb: Int,     // 该时段最大降水概率
+    val condition: WeatherCondition
+)
+
+/**
  * 天气数据模型
  */
 data class WeatherInfo(
@@ -14,10 +40,16 @@ data class WeatherInfo(
     val weatherCode: Int = 0,             // WMO 天气代码
     val weatherDesc: String = "",         // 天气描述（中文）
     val precipProbability: Int = 0,       // 降水概率 %
-    val isDay: Boolean = true
+    val isDay: Boolean = true,
+    val hourly: List<HourlyWeather> = emptyList(),  // 今日逐小时数据（含降水信息）
+    val precipSegments: List<PrecipSegment> = emptyList()  // 降水/异常天气时间段
 ) {
     val condition: WeatherCondition
         get() = WeatherCondition.fromCode(weatherCode)
+
+    /** 是否有降水/异常天气时间段需要展示时间线 */
+    val hasPrecipTimeline: Boolean
+        get() = precipSegments.isNotEmpty()
 }
 
 /**

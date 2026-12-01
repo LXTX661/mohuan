@@ -3,11 +3,11 @@ package com.mohuan.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -24,9 +25,17 @@ import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
 
+/**
+ * 衣橱页：左侧竖向分类栏 + 右侧衣物网格
+ * 需求5：分类左侧竖向排列，更直观
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WardrobeScreen(vm: MainViewModel, onAdd: () -> Unit) {
+fun WardrobeScreen(
+    vm: MainViewModel,
+    onAdd: () -> Unit,
+    onItemClick: (ClothingItem) -> Unit
+) {
     val wardrobe by vm.wardrobe.collectAsState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
 
@@ -54,27 +63,11 @@ fun WardrobeScreen(vm: MainViewModel, onAdd: () -> Unit) {
             }
         }
 
-        // 分类 Tab
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CategoryChip("全部", wardrobe.size, selectedCategory == null) { selectedCategory = null }
-            ClothingCategory.entries.forEach { cat ->
-                val count = wardrobe.count { it.category == cat.label }
-                CategoryChip(cat.label, count, selectedCategory == cat.label) { selectedCategory = cat.label }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
         val filtered = if (selectedCategory == null) wardrobe
         else wardrobe.filter { it.category == selectedCategory }
 
-        if (filtered.isEmpty()) {
+        if (wardrobe.isEmpty()) {
+            // 空衣橱状态
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Filled.Checkroom, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(56.dp))
@@ -91,55 +84,135 @@ fun WardrobeScreen(vm: MainViewModel, onAdd: () -> Unit) {
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(filtered, key = { it.id }) { item ->
-                    WardrobeItemCard(item, onDelete = { vm.deleteItem(item) })
+            // 主体：左侧分类栏 + 右侧内容
+            Row(modifier = Modifier.fillMaxSize()) {
+                // 左侧竖向分类栏
+                Column(
+                    modifier = Modifier
+                        .width(92.dp)
+                        .fillMaxHeight()
+                        .background(WarmCard)
+                        .padding(vertical = 8.dp)
+                ) {
+                    CategorySideItem(
+                        label = "全部",
+                        count = wardrobe.size,
+                        icon = Icons.Filled.Apps,
+                        selected = selectedCategory == null
+                    ) { selectedCategory = null }
+
+                    ClothingCategory.entries.forEach { cat ->
+                        val count = wardrobe.count { it.category == cat.label }
+                        CategorySideItem(
+                            label = cat.label,
+                            count = count,
+                            icon = categoryIcon(cat),
+                            selected = selectedCategory == cat.label
+                        ) { selectedCategory = cat.label }
+                    }
+                }
+
+                Spacer(Modifier.width(1.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(DividerColor)
+                )
+
+                // 右侧衣物网格
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    if (filtered.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "该分类暂无衣物",
+                                color = TextSecondary,
+                                fontSize = 14.sp
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(filtered, key = { it.id }) { item ->
+                                WardrobeItemCard(
+                                    item,
+                                    onClick = { onItemClick(item) },
+                                    onDelete = { vm.deleteItem(item) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/** 分类对应的图标 */
+private fun categoryIcon(cat: ClothingCategory) = when (cat) {
+    ClothingCategory.TOP -> Icons.Filled.Checkroom
+    ClothingCategory.OUTERWEAR -> Icons.Filled.Checkroom
+    ClothingCategory.BOTTOM -> Icons.Filled.Checkroom
+    ClothingCategory.DRESS -> Icons.Filled.Checkroom
+    ClothingCategory.SHOES -> Icons.Filled.DirectionsWalk
+    ClothingCategory.ACCESSORY -> Icons.Filled.Watch
+}
+
 @Composable
-private fun CategoryChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
-    Box(
+private fun CategorySideItem(
+    label: String,
+    count: Int,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
         modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 3.dp)
             .background(
-                if (selected) AccentTerracotta else WarmCard,
-                RoundedCornerShape(20.dp)
+                if (selected) AccentTerracotta.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent,
+                RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                label,
-                color = if (selected) androidx.compose.ui.graphics.Color.White else TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "$count",
-                color = if (selected) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f) else TextSecondary,
-                fontSize = 12.sp
-            )
-        }
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) AccentTerracotta else TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label,
+            color = if (selected) AccentTerracotta else TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            "$count",
+            color = if (selected) AccentTerracotta.copy(alpha = 0.8f) else TextSecondary,
+            fontSize = 10.sp
+        )
     }
 }
 
 @Composable
-private fun WardrobeItemCard(item: ClothingItem, onDelete: () -> Unit) {
+private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier.clickable(onClick = onClick)
     ) {
         Column {
             AsyncImage(

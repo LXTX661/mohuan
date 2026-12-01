@@ -44,6 +44,7 @@ class WeatherService {
                 append("latitude=$lat&longitude=$lng")
                 append("&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,precipitation")
                 append("&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+                append("&hourly=weather_code,precipitation_probability,precipitation")
                 append("&timezone=auto")
                 append("&forecast_days=1")
             }
@@ -66,6 +67,10 @@ class WeatherService {
             val tMin = minArr?.optDouble(0) ?: temp
             val precipProb = precipProbArr?.optInt(0) ?: if (precip > 0) 60 else 0
 
+            // 解析逐小时数据
+            val hourlyList = parseHourly(json.optJSONObject("hourly"))
+            val segments = computePrecipSegments(hourlyList)
+
             WeatherInfo(
                 cityName = cityName,
                 temperature = temp,
@@ -77,7 +82,9 @@ class WeatherService {
                 weatherCode = code,
                 weatherDesc = WeatherCondition.fromCode(code).label,
                 precipProbability = precipProb,
-                isDay = isDay
+                isDay = isDay,
+                hourly = hourlyList,
+                precipSegments = segments
             )
         } catch (e: Exception) {
             null
@@ -113,6 +120,99 @@ class WeatherService {
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * 解析 Open-Meteo 逐小时数据，提取天气代码、降水概率、降水量
+     */
+    private fun parseHourly(hourly: JSONObject?): List<HourlyWeather> {
+        if (hourly == null) return emptyList()
+        val times = hourly.optJSONArray("time") ?: return emptyList()
+        val codes = hourly.optJSONArray("weather_code") ?: return emptyList()
+        val probs = hourly.optJSONArray("precipitation_probability") ?: return emptyList()
+        val precips = hourly.optJSONArray("precipitation") ?: return emptyList()
+
+        val list = mutableListOf<HourlyWeather>()
+        val n = minOf(times.length(), codes.length(), probs.length(), precips.length())
+        for (i in 0 until n) {
+            val timeStr = times.optString(i, "")
+            val hourLabel = formatHour(timeStr)
+            if (hourLabel == null) continue
+            list.add(
+                HourlyWeather(
+                    time = hourLabel,
+                    weatherCode = codes.optInt(i, 0),
+                    precipProb = probs.optInt(i, 0),
+                    precipitation = precips.optDouble(i, 0.0)
+                )
+            )
+        }
+        return list
+    }
+
+    /**
+     * 从 ISO 时间字符串提取小时（如 "2026-12-01T08:00" -> "08时"），无法解析返回 null
+     */
+    private fun formatHour(isoTime: String): String? {
+        // 形如 "2026-12-01T08:00"
+        val idx = isoTime.indexOf('T')
+        if (idx < 0) return null
+        val hourPart = isoTime.substring(idx + 1, idx + 3)
+        val hour = hourPart.toIntOrNull() ?: return null
+        return "${hour}时"
+    }
+
+    /**
+     * 计算降水/异常天气时间段：把连续的有降水的小时合并成「几点到几点」的片段
+     */
+    private fun computePrecipSegments(hourly: List<HourlyWeather>): List<PrecipSegment> {
+        if (hourly.isEmpty()) return emptyList()
+        val segments = mutableListOf<PrecipSegment>()
+        var segStart: Int? = null
+        var segEnd = 0
+        var maxProb = 0
+        var worstCondition = WeatherCondition.UNKNOWN
+
+        fun flushSegment() {
+            val s = segStart ?: return
+            if (segEnd > s) {
+                segments.add(
+                    PrecipSegment(
+                        startHour = s,
+                        endHour = segEnd,
+                        maxProb = maxProb,
+                        condition = worstCondition
+                    )
+                )
+            }
+        }
+
+        hourly.forEachIndexed { index, h ->
+            val hour = h.time.removeSuffix("时").toIntOrNull() ?: return@forEachIndexed
+            if (h.hasPrecip) {
+                if (segStart == null) {
+                    segStart = hour
+                    segEnd = hour
+                    maxProb = h.precipProb
+                    worstCondition = h.condition
+                } else {
+                    // 连续判断：与前一个结束小时相邻则合并
+                    if (hour - segEnd <= 2) {
+                        segEnd = hour
+                        if (h.precipProb > maxProb) maxProb = h.precipProb
+                        if (h.condition != WeatherCondition.UNKNOWN) worstCondition = h.condition
+                    } else {
+                        flushSegment()
+                        segStart = hour
+                        segEnd = hour
+                        maxProb = h.precipProb
+                        worstCondition = h.condition
+                    }
+                }
+            }
+        }
+        flushSegment()
+        return segments
     }
 
     private fun fetchJson(url: String): JSONObject? {
