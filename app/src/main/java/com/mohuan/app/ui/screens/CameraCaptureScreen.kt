@@ -174,10 +174,8 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
                         executor,
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                // 前置摄像头成片做水平翻转，取消自动镜像
-                                if (isFront) {
-                                    mirrorJpegHorizontal(file)
-                                }
+                                // 校正方向：前置摄像头做镜像 + 按 EXIF/传感器旋转修正，避免左旋 90 度
+                                normalizePhoto(file, isFront)
                                 val savedPath = PhotoStore.saveFile(context, file)
                                 onPhotoTaken(savedPath)
                             }
@@ -203,25 +201,65 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
 }
 
 /**
- * 对 JPEG 图片做水平镜像翻转（左右翻转），用于取消前置摄像头自动镜像。
- * 直接读取源文件、翻转像素、写回同一文件。
+ * 校正照片方向与镜像，避免前置摄像头拍出的图左旋 90 度或左右颠倒。
+ *
+ * 处理逻辑：
+ * 1. 用 ExifInterface 读取 JPEG 的 EXIF 方向角（前置摄像头传感器常带 90/270 度旋转）。
+ * 2. 根据方向角用 Matrix 旋转，把像素摆正。
+ * 3. 若为前置摄像头，再做水平镜像，取消自动镜像效果。
+ * 4. 写回同一文件，并清除 EXIF 方向标记（避免后续查看器再次旋转）。
  */
-private fun mirrorJpegHorizontal(file: File) {
+private fun normalizePhoto(file: File, isFront: Boolean) {
     try {
+        // 读取 EXIF 方向角
+        var rotation = 0
+        runCatching {
+            val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+            when (exif.getAttributeInt(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+            )) {
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> rotation = 90
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> rotation = 180
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> rotation = 270
+            }
+        }
+
         val opts = android.graphics.BitmapFactory.Options().apply {
             inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
         }
         val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts) ?: return
-        val matrix = android.graphics.Matrix().apply {
-            postScale(-1f, 1f, src.width / 2f, src.height / 2f)
+
+        val matrix = android.graphics.Matrix()
+        // 按 EXIF 方向旋转摆正
+        if (rotation != 0) {
+            matrix.postRotate(rotation.toFloat())
         }
-        val mirrored = android.graphics.Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
-        if (mirrored != src) src.recycle()
+        // 前置摄像头再做水平镜像
+        if (isFront) {
+            matrix.postScale(-1f, 1f)
+        }
+
+        val corrected = if (matrix.isIdentity) src else
+            android.graphics.Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+
         file.outputStream().use { out ->
-            mirrored.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+            corrected.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
         }
-        mirrored.recycle()
+
+        // 写回后清除 EXIF 方向标记，防止后续查看器按旧方向再转一次
+        runCatching {
+            val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+            exif.setAttribute(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString()
+            )
+            exif.saveAttributes()
+        }
+
+        if (corrected !== src) src.recycle()
+        if (corrected !== src) corrected.recycle()
     } catch (e: Exception) {
-        // 翻转失败则保留原图
+        // 校正失败则保留原图
     }
 }
