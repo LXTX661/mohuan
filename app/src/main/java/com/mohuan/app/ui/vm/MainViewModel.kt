@@ -11,6 +11,7 @@ import com.mohuan.app.gap.GapAnalysis
 import com.mohuan.app.gap.GapEngine
 import com.mohuan.app.recommend.OutfitEngine
 import com.mohuan.app.recommend.OutfitRecommendation
+import com.mohuan.app.weather.LocationCache
 import com.mohuan.app.weather.LocationHelper
 import com.mohuan.app.weather.WeatherInfo
 import com.mohuan.app.weather.WeatherService
@@ -55,6 +56,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
         observeWardrobe()
+        // 启动时先加载缓存位置，秒开显示上次天气
+        loadCachedWeather()
+    }
+
+    /**
+     * 启动时加载上次定位的缓存，立即显示天气（不阻塞），后台再静默刷新
+     */
+    private fun loadCachedWeather() {
+        val cached = LocationCache.load(getApplication())
+        if (cached != null) {
+            viewModelScope.launch {
+                weatherService.getWeatherByLocation(cached.latitude, cached.longitude, cached.cityName)
+                    .onSuccess { w ->
+                        _weather.value = w
+                        _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                    }
+            }
+        }
+    }
+
+    /**
+     * 后台静默刷新定位：启动时自动调用，发现位置变化则更新天气
+     */
+    fun silentRefreshLocation() {
+        viewModelScope.launch {
+            // 无权限则跳过静默刷新（避免反复弹授权）
+            if (!hasLocationPermission()) return@launch
+            val geo = LocationHelper.getCurrentCity(getApplication())
+            if (geo != null) {
+                val cached = LocationCache.load(getApplication())
+                // 位置变化超过阈值（约 1 公里）才更新，避免频繁刷新
+                val moved = cached == null ||
+                    distanceKm(cached.latitude, cached.longitude, geo.latitude, geo.longitude) > 1.0
+                if (moved) {
+                    LocationCache.save(getApplication(), geo)
+                    val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
+                    result.onSuccess { w ->
+                        _weather.value = w
+                        _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val ctx = getApplication<Application>()
+        return android.content.pm.PackageManager.PERMISSION_GRANTED ==
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) ||
+            android.content.pm.PackageManager.PERMISSION_GRANTED ==
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+    private fun distanceKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLng / 2) * Math.sin(dLng / 2)
+        return 6371.0 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
     }
 
     private fun observeWardrobe() {
@@ -102,6 +163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _error.value = null
             val geo = LocationHelper.getCurrentCity(getApplication())
             if (geo != null) {
+                LocationCache.save(getApplication(), geo)
                 val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
                 result.onSuccess { w ->
                     _weather.value = w

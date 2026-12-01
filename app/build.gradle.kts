@@ -20,9 +20,23 @@ android {
         }
     }
 
+    signingConfigs {
+        // 固定签名：保证每次编译签名一致，可覆盖安装且保留本地数据
+        create("mohuan") {
+            storeFile = rootProject.file("mohuan.keystore")
+            storePassword = "mohuan123456"
+            keyAlias = "mohuan"
+            keyPassword = "mohuan123456"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("mohuan")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("mohuan")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

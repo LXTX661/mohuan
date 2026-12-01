@@ -19,3 +19,5 @@ captures/
 # Keystore
 *.jks
 *.keystore
+# 固定签名 keystore（必须提交，保证每次编译签名一致、可覆盖安装）
+!mohuan.keystore

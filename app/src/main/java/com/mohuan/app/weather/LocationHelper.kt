@@ -95,10 +95,10 @@ object LocationHelper {
                 override fun onProviderDisabled(provider: String) {}
             }
 
-            // 超时保护：12 秒内拿不到就放弃
+            // 超时保护：6 秒内拿不到就放弃（缩短等待，避免定位时间过长）
             val looper = Looper.getMainLooper()
             val timeoutRunnable = Runnable { deliver(null) }
-            android.os.Handler(looper).postDelayed(timeoutRunnable, 12000)
+            android.os.Handler(looper).postDelayed(timeoutRunnable, 6000)
 
             cont.invokeOnCancellation {
                 android.os.Handler(looper).removeCallbacks(timeoutRunnable)
