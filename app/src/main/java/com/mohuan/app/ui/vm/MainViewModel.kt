@@ -184,8 +184,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendOtp(phone: String, onResult: (verificationId: String?, error: String?) -> Unit) {
         viewModelScope.launch {
             val vid = cloud.sendOtp(cloud.auth.formatPhone(phone))
-            if (vid != null) onResult(vid, null)
-            else onResult(null, "验证码发送失败，请检查手机号或稍后重试")
+            if (vid != null) {
+                onResult(vid, null)
+            } else {
+                // 透传云端真实错误原因，便于用户定位（如短信额度用尽、格式错误等）
+                onResult(null, cloud.auth.lastOtpError ?: "验证码发送失败，请检查手机号或稍后重试")
+            }
         }
     }
 
@@ -308,7 +312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 按城市名获取天气
+     * 按城市名获取天气（手动输入路径：先搜索城市经纬度，再查天气）
      */
     fun refreshByCity(cityName: String) {
         viewModelScope.launch {
@@ -326,6 +330,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 _error.value = "未找到该城市，请检查城市名"
+            }
+            _loading.value = false
+        }
+    }
+
+    /**
+     * 按城市名 + 经纬度获取天气（点联想候选路径：直接拿经纬度查天气，不再二次搜索）
+     */
+    fun refreshByCityGeo(cityName: String, lat: Double, lng: Double) {
+        viewModelScope.launch {
+            _loading.value = true
+            _error.value = null
+            val result = weatherService.getWeatherByLocation(lat, lng, cityName)
+            result.onSuccess { w ->
+                _weather.value = w
+                _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+            }.onFailure {
+                _error.value = "获取天气失败，请检查网络"
             }
             _loading.value = false
         }

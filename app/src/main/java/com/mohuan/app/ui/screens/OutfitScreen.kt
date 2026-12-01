@@ -56,6 +56,12 @@ fun OutfitScreen(
                 showCityDialog = false
                 vm.refreshByCity(city)
             },
+            onSelectGeo = { geo ->
+                showCityDialog = false
+                // 点联想候选：直接用经纬度查天气，纯净城市名取空格前部分
+                val pureName = geo.cityName.split(Regex("\\s+")).first()
+                vm.refreshByCityGeo(pureName, geo.latitude, geo.longitude)
+            },
             onDismiss = { showCityDialog = false }
         )
     }
@@ -410,7 +416,11 @@ private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean) {
 }
 
 @Composable
-private fun CityInputDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+private fun CityInputDialog(
+    onConfirm: (String) -> Unit,
+    onSelectGeo: (GeoResult) -> Unit,
+    onDismiss: () -> Unit
+) {
     var text by remember { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<GeoResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -471,7 +481,7 @@ private fun CityInputDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) 
                                     .clickable {
                                         text = s.cityName
                                         suggestions = emptyList()
-                                        onConfirm(s.cityName)
+                                        onSelectGeo(s)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically

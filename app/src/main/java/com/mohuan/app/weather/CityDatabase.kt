@@ -387,12 +387,17 @@ object CityDatabase {
 
     /**
      * 按关键词搜索城市（本地模糊匹配）。
-     * 匹配优先级：名称完全相等 > 名称前缀匹配 > 名称包含关键词 > 省份/拼音包含。
+     * 匹配优先级：名称完全相等 > 名称前缀匹配 > 名称包含关键词 > 省份包含。
      * 返回最多 limit 个结果。
+     *
+     * 兼容「城市名 省份」这种带后缀的输入：取空格前第一个词作为搜索关键词，
+     * 避免「商丘 河南」整体匹配失败。
      */
     fun search(keyword: String, limit: Int = 8): List<City> {
-        val kw = keyword.trim()
+        // 清洗：去掉首尾空白，若含空格则取第一个词（如 "商丘 河南" -> "商丘"）
+        var kw = keyword.trim()
         if (kw.isEmpty()) return emptyList()
+        kw = kw.split(Regex("\\s+")).first()
 
         val exact = CITIES.filter { it.name == kw }
         val prefix = CITIES.filter { it.name.startsWith(kw) && it.name != kw }

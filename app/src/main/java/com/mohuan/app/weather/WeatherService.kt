@@ -29,8 +29,10 @@ class WeatherService {
             val openMeteo = tryGetOpenMeteo(lat, lng, cityName)
             if (openMeteo != null) return@withContext Result.success(openMeteo)
 
-            // 备选方案：无 Key 时无法用和风，改用 qweather 免费版也需要 key；
-            // 这里退而求其次：若 Open-Meteo 失败，返回明确的失败结果
+            // 备选方案：wttr.in（免 Key，国内直连可达，按城市名查）
+            val wttr = tryGetWttrIn(cityName)
+            if (wttr != null) return@withContext Result.success(wttr)
+
             Result.failure(IOException("天气服务暂不可用，请稍后重试或手动选择城市"))
         }
 
@@ -89,6 +91,93 @@ class WeatherService {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * wttr.in 备选天气源（免 Key，国内直连可达，支持中文城市名）
+     * 返回实时天气 + 今日最低/最高温 + 逐小时降水数据。
+     */
+    private fun tryGetWttrIn(cityName: String): WeatherInfo? {
+        return try {
+            val city = if (cityName.isBlank()) "" else java.net.URLEncoder.encode(cityName, "UTF-8")
+            val url = "https://wttr.in/$city?format=j1&lang=zh"
+            val json = fetchJson(url) ?: return null
+            val current = json.optJSONArray("current_condition")?.optJSONObject(0) ?: return null
+
+            val temp = current.optDouble("temp_C", 0.0)
+            val feels = current.optDouble("FeelsLikeC", temp)
+            val humidity = current.optInt("humidity", 0)
+            val wind = current.optDouble("windspeedKmph", 0.0)
+            val code = wttrToWmo(current.optInt("weatherCode", 0))
+
+            val today = json.optJSONArray("weather")?.optJSONObject(0)
+            val tMin = today?.optDouble("mintempC", temp) ?: temp
+            val tMax = today?.optDouble("maxtempC", temp) ?: temp
+
+            // 逐小时数据（用于降水时间线）
+            val hourly = parseWttrHourly(today)
+            val segments = computePrecipSegments(hourly)
+
+            val precipProb = segments.maxOfOrNull { it.maxProb } ?: 0
+
+            WeatherInfo(
+                cityName = cityName,
+                temperature = temp,
+                feelsLike = feels,
+                tempMin = tMin,
+                tempMax = tMax,
+                humidity = humidity,
+                windSpeed = wind,
+                weatherCode = code,
+                weatherDesc = WeatherCondition.fromCode(code).label,
+                precipProbability = precipProb,
+                isDay = true,
+                hourly = hourly,
+                precipSegments = segments
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 解析 wttr.in 逐小时数据 */
+    private fun parseWttrHourly(today: JSONObject?): List<HourlyWeather> {
+        if (today == null) return emptyList()
+        val arr = today.optJSONArray("hourly") ?: return emptyList()
+        val list = mutableListOf<HourlyWeather>()
+        for (i in 0 until arr.length()) {
+            val h = arr.optJSONObject(i) ?: continue
+            val hour = h.optInt("time", -1)
+            if (hour < 0 || hour > 23) continue
+            val wcode = h.optInt("weatherCode", 0)
+            val rainProb = h.optInt("chanceofrain", 0)
+            val snowProb = h.optInt("chanceofsnow", 0)
+            val precipMm = h.optDouble("precipMM", 0.0)
+            val prob = maxOf(rainProb, snowProb)
+            list.add(
+                HourlyWeather(
+                    time = "${hour}时",
+                    weatherCode = wttrToWmo(wcode),
+                    precipProb = prob,
+                    precipitation = precipMm
+                )
+            )
+        }
+        return list
+    }
+
+    /** 把 wttr.in 的 WW 天气代码映射到 WMO 代码 */
+    private fun wttrToWmo(wttrCode: Int): Int = when (wttrCode) {
+        113 -> 0    // 晴
+        116 -> 1    // 多云
+        119 -> 3    // 阴
+        122 -> 2    // 阴
+        143, 248, 260 -> 45  // 雾
+        176, 263, 266, 293, 296, 299, 302, 305, 308, 353, 356, 359 -> 61  // 小雨/雨
+        314, 359 -> 63        // 中雨
+        200, 386, 389, 392, 395 -> 95  // 雷雨
+        179, 182, 185, 281, 284, 311, 323, 326, 329, 332, 335, 338, 350, 368, 371, 374, 377 -> 71  // 雪/雨夹雪
+        else -> 0
     }
 
     /**

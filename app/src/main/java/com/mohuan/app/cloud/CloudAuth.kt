@@ -32,11 +32,51 @@ class CloudAuth(private val client: CloudClient) {
             put("target", "ANY")
         }
         val resp = client.post(CloudConfig.AUTH_PATH + "/v1/verification", body, withAuth = false)
-        if (!resp.isSuccess) return null
-        val json = resp.json() ?: return null
+        if (!resp.isSuccess) {
+            lastOtpError = extractError(resp.body)
+            return null
+        }
+        val json = resp.json() ?: run {
+            lastOtpError = "验证码服务响应异常"
+            return null
+        }
         val vid = json.optString("verification_id", "")
             .ifBlank { json.optString("id", "") }
-        return vid.ifBlank { null }
+        if (vid.isBlank()) {
+            lastOtpError = extractError(resp.body)
+            return null
+        }
+        lastOtpError = null
+        return vid
+    }
+
+    /** 最近一次发送验证码失败的具体原因（用于提示用户） */
+    var lastOtpError: String? = null
+        private set
+
+    /** 从云端错误响应中提取可读的错误信息 */
+    private fun extractError(body: String?): String {
+        if (body.isNullOrBlank()) return "验证码发送失败，请稍后重试"
+        return runCatching {
+            val json = JSONObject(body)
+            val desc = json.optString("error_description", "")
+            if (desc.isNotBlank()) {
+                // 常见错误转成中文提示
+                when {
+                    desc.contains("PhoneNumberDailyLimit", true) ||
+                        desc.contains("LimitExceeded", true) ->
+                        "该手机号今日发送验证码次数已达上限，请明天再试"
+                    desc.contains("InvalidArgument", true) ||
+                        desc.contains("regex", true) ->
+                        "手机号格式不正确，请检查后重试"
+                    desc.contains("not found", true) ->
+                        "该手机号未注册，请确认号码正确"
+                    else -> desc
+                }
+            } else {
+                json.optString("error", "验证码发送失败，请稍后重试")
+            }
+        }.getOrElse { "验证码发送失败，请稍后重试" }
     }
 
     /**

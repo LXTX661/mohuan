@@ -253,7 +253,7 @@ private fun EditClothingScreen(
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) { category = it }
             LabeledChips("季节", Season.entries.map { it.label }, season, 3) { season = it }
             LabeledChips("颜色", ClothingColor.entries.map { it.label }, color, 4) { color = it }
-            LabeledChips("厚度", listOf("薄", "适中", "厚"), thickness, 3) { thickness = it }
+            LabeledChips("厚度", listOf("薄", "适中", "厚", "加厚"), thickness, 4) { thickness = it }
 
             // 属性开关
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
