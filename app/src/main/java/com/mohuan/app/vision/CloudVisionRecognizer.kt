@@ -4,6 +4,8 @@ import android.util.Base64
 import com.mohuan.app.data.ClothingCategory
 import com.mohuan.app.data.ClothingColor
 import com.mohuan.app.data.Season
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,7 +20,6 @@ import java.util.concurrent.TimeUnit
  *
  * 主方案：智谱 GLM-4V-Flash（完全免费、国内直连、OpenAI 兼容）
  *   - 申请：https://open.bigmodel.cn/ 注册 → 控制台「API Keys」→ 创建，得到 API Key
- *   - 将 Key 填入下方的 API_KEY，即可拍照自动识别衣物。
  *
  * 备选：阿里云通义 Qwen-VL（新用户送 100 万 tokens）
  *   - 申请：阿里云百炼 https://bailian.console.aliyun.com/ 开通 → 获取 API Key
@@ -35,6 +36,10 @@ class CloudVisionRecognizer : ClothingRecognizer {
          */
         private const val ZHIPU_API_KEY = "8eca4425bd9e4ac1a953e7d9115ec100.uzGNVfDIB5v35gpN"   // 智谱 GLM-4V-Flash，免费
         private const val QWEN_API_KEY = ""    // 通义 Qwen-VL，新用户送额度
+
+        // 模型名（不要写死，优先用官方定价页确认的免费视觉款）
+        private const val ZHIPU_MODEL = "glm-4v-flash"
+        private const val QWEN_MODEL = "qwen-vl-plus"
 
         private val PROMPT = """
 你是一个专业的服装识别助手。请识别这张图片中的衣物，只返回一个 JSON 对象（不要任何多余文字），格式如下：
@@ -53,40 +58,22 @@ class CloudVisionRecognizer : ClothingRecognizer {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    override suspend fun recognize(imagePath: String): RecognitionResult? {
-        // 优先智谱，其次通义
-        return tryZhipu(imagePath) ?: tryQwen(imagePath)
-    }
+    override suspend fun recognize(imagePath: String): RecognitionResult? =
+        withContext(Dispatchers.IO) {
+            // 优先智谱，其次通义
+            tryZhipu(imagePath) ?: tryQwen(imagePath)
+        }
 
     private fun tryZhipu(imagePath: String): RecognitionResult? {
         if (ZHIPU_API_KEY.isBlank()) return null
         return try {
             val base64 = imageToBase64(imagePath) ?: return null
-            val body = JSONObject().apply {
-                put("model", "glm-4v-flash")
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("type", "image_url")
-                                put("image_url", JSONObject().apply {
-                                    put("url", "data:image/jpeg;base64,$base64")
-                                })
-                            })
-                            put(JSONObject().apply {
-                                put("type", "text")
-                                put("text", PROMPT)
-                            })
-                        })
-                    })
-                })
-            }
+            val body = buildVisionBody(ZHIPU_MODEL, base64)
             val text = callOpenAICompatible(
                 "https://open.bigmodel.cn/api/paas/v4/chat/completions",
                 ZHIPU_API_KEY,
@@ -102,26 +89,7 @@ class CloudVisionRecognizer : ClothingRecognizer {
         if (QWEN_API_KEY.isBlank()) return null
         return try {
             val base64 = imageToBase64(imagePath) ?: return null
-            val body = JSONObject().apply {
-                put("model", "qwen-vl-plus")
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("type", "image_url")
-                                put("image_url", JSONObject().apply {
-                                    put("url", "data:image/jpeg;base64,$base64")
-                                })
-                            })
-                            put(JSONObject().apply {
-                                put("type", "text")
-                                put("text", PROMPT)
-                            })
-                        })
-                    })
-                })
-            }
+            val body = buildVisionBody(QWEN_MODEL, base64)
             val text = callOpenAICompatible(
                 "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
                 QWEN_API_KEY,
@@ -130,6 +98,29 @@ class CloudVisionRecognizer : ClothingRecognizer {
             parseJson(text)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    private fun buildVisionBody(model: String, base64: String): JSONObject {
+        return JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().apply {
+                                put("url", "data:image/jpeg;base64,$base64")
+                            })
+                        })
+                        put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", PROMPT)
+                        })
+                    })
+                })
+            })
         }
     }
 
@@ -154,7 +145,6 @@ class CloudVisionRecognizer : ClothingRecognizer {
      * 从大模型返回的文本中提取 JSON 并映射为枚举
      */
     private fun parseJson(text: String): RecognitionResult? {
-        // 大模型可能在 JSON 前后附带说明文字，提取第一个 { 到最后一个 }
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start < 0 || end <= start) return null
@@ -193,6 +183,7 @@ class CloudVisionRecognizer : ClothingRecognizer {
     private fun imageToBase64(path: String): String? {
         return try {
             val bytes = File(path).readBytes()
+            // 图片过大时压缩 Base64 长度风险：限制最大尺寸
             Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
             null

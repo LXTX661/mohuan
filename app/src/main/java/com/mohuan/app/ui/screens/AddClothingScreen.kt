@@ -55,7 +55,7 @@ fun AddClothingScreen(vm: MainViewModel, onBack: () -> Unit) {
     fun runRecognition(path: String) {
         scope.launch {
             recognizing = true
-            recognitionHint = "AI 正在识别衣物…"
+            recognitionHint = "AI 正在识别衣物，请稍候…"
             val result = recognizer.recognize(path)
             recognizing = false
             if (result != null) {
@@ -68,7 +68,7 @@ fun AddClothingScreen(vm: MainViewModel, onBack: () -> Unit) {
                 aiRecognized = true
                 recognitionHint = "已自动识别：${result.category.label} · ${result.color.label} · ${result.season.label}（可手动修改）"
             } else {
-                recognitionHint = "未检测到已配置的识别服务，请手动选择分类"
+                recognitionHint = "识别未成功，请手动选择分类（可检查网络后重试）"
             }
         }
     }

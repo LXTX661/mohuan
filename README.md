@@ -17,8 +17,21 @@
 - 数据：Room（本地数据库，仅本地存储）
 - 图片：Coil
 - 网络：OkHttp + Open-Meteo（免 Key 天气）+ 智谱/通义视觉 API
-- 定位：Google Play Services Location
+- 定位：Android 原生 LocationManager（兼容国产手机，无需 Google 服务）
 - 相机：CameraX + FileProvider
+
+## 版本号管理规范
+
+每次调整内容都要更新版本号，规则如下：
+
+- **大改（加新功能、改架构）**：主版本号 +1，如 `1.0.0 → 2.0.0`
+- **小改（修 bug、调 UI、微调功能）**：次版本号 +1，如 `1.0.0 → 1.1.0`
+- **版本号位置**：`app/build.gradle.kts` 里的 `versionName`（显示版本）和 `versionCode`（每次 +1，用于系统判断是否覆盖安装）
+
+| 版本 | versionCode | versionName | 说明 |
+|---|---|---|---|
+| 1.0.0 | 1 | 初始版 | 穿搭推荐 + 缺口分析 + 暖色主题 |
+| 1.1.0 | 2 | 修复版 | 定位改原生、蓝色主题、新图标、修云端识别、加权限引导 |
 
 ---
 
