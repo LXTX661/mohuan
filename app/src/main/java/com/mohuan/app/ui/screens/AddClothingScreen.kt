@@ -13,7 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,8 +23,6 @@ import coil.compose.AsyncImage
 import com.mohuan.app.data.*
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
-import com.mohuan.app.vision.CloudVisionRecognizer
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,36 +42,7 @@ fun AddClothingScreen(
     var isWaterproof by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var selectedStyles by remember { mutableStateOf(setOf<String>()) }
-    var aiRecognized by remember { mutableStateOf(false) }
-    var recognizing by remember { mutableStateOf(false) }
-    var recognitionHint by remember { mutableStateOf<String?>(null) }
     var showCamera by remember { mutableStateOf(false) }
-
-    val recognizer = remember { CloudVisionRecognizer() }
-    val scope = rememberCoroutineScope()
-
-    fun runRecognition(path: String) {
-        scope.launch {
-            recognizing = true
-            recognitionHint = "AI 正在识别衣物，请稍候…"
-            val result = recognizer.recognize(path)
-            recognizing = false
-            if (result != null) {
-                category = result.category.label
-                season = result.season.label
-                color = result.color.label
-                thickness = result.thickness
-                isWarm = result.isWarm
-                isWaterproof = result.isWaterproof
-                if (result.styleTags.isNotEmpty()) selectedStyles = result.styleTags.toSet()
-                aiRecognized = true
-                val styleText = if (result.styleTags.isNotEmpty()) " · ${result.styleTags.joinToString("/")}" else ""
-                recognitionHint = "已自动识别：${result.category.label} · ${result.color.label} · ${result.season.label}$styleText"
-            } else {
-                recognitionHint = "识别未成功，请手动选择（可检查网络）"
-            }
-        }
-    }
 
     // 相册选图
     val pickImageLauncher = rememberLauncherForActivityResult(
@@ -82,7 +50,6 @@ fun AddClothingScreen(
     ) { uri ->
         if (uri != null) {
             photoPath = PhotoStore.saveImage(context, uri)
-            photoPath?.let { runRecognition(it) }
         }
     }
 
@@ -92,7 +59,6 @@ fun AddClothingScreen(
             onPhotoTaken = { path ->
                 showCamera = false
                 photoPath = path
-                runRecognition(path)
             },
             onBack = { showCamera = false }
         )
@@ -176,33 +142,6 @@ fun AddClothingScreen(
                 }
             }
 
-            // AI 识别状态
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (aiRecognized) SuccessGreen.copy(alpha = 0.1f) else AccentSage.copy(alpha = 0.1f)
-                ),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (recognizing) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentTerracotta)
-                    } else {
-                        Icon(
-                            if (aiRecognized) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (aiRecognized) SuccessGreen else AccentSage,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        recognitionHint ?: "拍照/选图后 AI 自动识别类别、颜色、季节",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary
-                    )
-                }
-            }
-
             // 分类标签
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) { category = it }
             LabeledChips("季节", Season.entries.map { it.label }, season, 3) { season = it }
@@ -248,7 +187,7 @@ fun AddClothingScreen(
                             isWaterproof = isWaterproof,
                             styleTags = selectedStyles.joinToString(","),
                             note = note,
-                            aiRecognized = aiRecognized
+                            aiRecognized = false
                         )
                     ) { onBack() }
                 },
@@ -275,7 +214,7 @@ private fun StyleTagsSelector(
     selected: Set<String>,
     onSelect: (Set<String>) -> Unit
 ) {
-    val styles = CloudVisionRecognizer.STYLE_PRESETS
+    val styles = StylePresets.STYLE_PRESETS
     Column {
         Text("风格（可多选）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
         Spacer(Modifier.height(6.dp))

@@ -245,7 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isWaterproof = ci.isWaterproof,
                             styleTags = ci.styleTags,
                             note = ci.note,
-                            aiRecognized = true,
+                            aiRecognized = false,
                             cloudId = ci.id
                         )
                     )

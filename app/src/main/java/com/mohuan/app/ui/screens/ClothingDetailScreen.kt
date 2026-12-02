@@ -26,7 +26,6 @@ import coil.compose.AsyncImage
 import com.mohuan.app.data.*
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
-import com.mohuan.app.vision.CloudVisionRecognizer
 
 /**
  * 衣物详情页：照片可全屏查看、放大缩小、左右翻页浏览；支持编辑（可取消/确认）
@@ -271,7 +270,7 @@ private fun EditClothingScreen(
             Column {
                 Text("风格（可多选）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
                 Spacer(Modifier.height(6.dp))
-                CloudVisionRecognizer.STYLE_PRESETS.chunked(5).forEach { row ->
+                StylePresets.STYLE_PRESETS.chunked(5).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { style ->
                             val isSelected = style in selectedStyles
