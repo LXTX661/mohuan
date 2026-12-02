@@ -250,14 +250,46 @@ private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: 
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Column {
-            AsyncImage(
-                model = item.photoPath,
-                contentDescription = item.category,
+            // 照片 + 右上角云端同步标识
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
                     .background(WarmBeige)
-            )
+            ) {
+                AsyncImage(
+                    model = item.photoPath,
+                    contentDescription = item.category,
+                    modifier = Modifier.fillMaxSize()
+                )
+                // 云端同步状态小标识
+                val synced = item.cloudId > 0
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(
+                            if (synced) AccentSage.copy(alpha = 0.92f) else androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (synced) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
+                        contentDescription = if (synced) "已上传云端" else "未上传云端",
+                        tint = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        if (synced) "云" else "未",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
