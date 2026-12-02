@@ -40,6 +40,7 @@ fun WardrobeScreen(
 ) {
     val wardrobe by vm.wardrobe.collectAsState()
     val syncMessage by vm.syncMessage.collectAsState()
+    val syncing by vm.syncing.collectAsState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -80,21 +81,56 @@ fun WardrobeScreen(
             }
         }
 
-        // 登录状态提示条
+        // 登录状态 + 手动同步按钮
         if (isLoggedIn) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AccentSage, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    syncMessage ?: "已登录，衣物自动同步到云端",
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AccentSage, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        syncMessage ?: "已登录，可手动同步",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                // 两个手动同步按钮
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { vm.pushLocalToCloud() },
+                        enabled = !syncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentSage),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(42.dp)
+                    ) {
+                        if (syncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+                        } else {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("本地 → 云端", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = { vm.pullCloudToLocal() },
+                        enabled = !syncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentTerracotta),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(42.dp)
+                    ) {
+                        if (syncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+                        } else {
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("云端 → 本地", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 

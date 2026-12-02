@@ -63,6 +63,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
@@ -71,8 +74,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeWardrobe()
         // 启动时先加载缓存位置，秒开显示上次天气
         loadCachedWeather()
-        // 已登录则后台拉取云端衣物合并到本地
-        if (cloud.isLoggedIn) syncFromCloud()
+        // 注意：不再启动时自动同步云端，改为用户手动点「本地→云端」「云端→本地」按钮
     }
 
     /**
@@ -145,26 +147,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addItem(item: ClothingItem, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            val localId = repo.add(item)
+            repo.add(item)
             onDone()
-            // 云端同步：登录后上传照片 + 记录
-            if (cloud.isLoggedIn) {
-                val saved = item.copy(id = localId)
-                val cloudId = cloud.pushNewItem(saved)
-                if (cloudId != null && cloudId > 0) {
-                    repo.update(saved.copy(cloudId = cloudId))
-                }
-            }
+            // 不再自动上传云端，统一由用户手动点「本地→云端」按钮同步
         }
     }
 
     fun updateItem(item: ClothingItem) {
         viewModelScope.launch {
             repo.update(item)
-            // 云端同步
-            if (cloud.isLoggedIn) {
-                cloud.pushUpdateItem(item)
-            }
+            // 不再自动同步云端，统一手动同步
         }
     }
 
@@ -172,10 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.delete(item)
             PhotoStore.deleteImage(item.photoPath)
-            // 云端同步删除
-            if (cloud.isLoggedIn && item.cloudId > 0) {
-                cloud.pushDeleteItem(item.cloudId)
-            }
+            // 不再自动同步云端删除，统一手动同步
         }
     }
 
@@ -199,8 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoggedIn.value = cloud.isLoggedIn
             if (ok) {
                 onResult(true, null)
-                // 登录成功后拉取云端数据合并
-                syncFromCloud()
+                // 登录成功后不再自动同步，由用户手动点按钮决定同步方向
             } else {
                 onResult(false, "验证码错误或已过期，请重试")
             }
@@ -215,43 +203,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 从云端拉取衣物合并到本地（登录后调用）。
-     * 简单策略：本地无 cloudId 的记录保留，云端记录按 cloudId 去重合并。
+     * 手动同步：本地 → 云端。
+     * 把本地所有「尚未上传云端」（cloudId <= 0）的衣物，逐个上传照片+记录到云端，
+     * 成功后回写云端 id。
      */
-    private fun syncFromCloud() {
+    fun pushLocalToCloud() {
         viewModelScope.launch {
-            _syncMessage.value = "正在从云端同步衣物…"
-            val cloudItems = cloud.pullAll()
-            if (cloudItems.isEmpty()) {
-                _syncMessage.value = "云端暂无衣物数据"
+            if (!cloud.isLoggedIn) {
+                _syncMessage.value = "请先登录云同步"
                 return@launch
             }
-            val local = repo.getAll()
-            val localCloudIds = local.mapNotNull { it.cloudId }.filter { it > 0 }.toSet()
-
-            for (ci in cloudItems) {
-                // 云端有、本地没有对应 cloudId → 需要下载（照片后续版本支持下载，先记录文字）
-                if (ci.id !in localCloudIds) {
-                    // 下载照片到本地
-                    val localPhotoPath = downloadPhoto(ci.photoUrl) ?: ""
-                    repo.add(
-                        ClothingItem(
-                            photoPath = localPhotoPath,
-                            category = ci.category,
-                            season = ci.season,
-                            color = ci.color,
-                            thickness = ci.thickness,
-                            isWarm = ci.isWarm,
-                            isWaterproof = ci.isWaterproof,
-                            styleTags = ci.styleTags,
-                            note = ci.note,
-                            aiRecognized = false,
-                            cloudId = ci.id
-                        )
-                    )
+            _syncing.value = true
+            try {
+                val local = repo.getAll()
+                val pending = local.filter { it.cloudId <= 0 }
+                if (pending.isEmpty()) {
+                    _syncMessage.value = "本地衣物均已上传云端，无需同步"
+                    return@launch
                 }
+                var okCount = 0
+                var failCount = 0
+                for (item in pending) {
+                    _syncMessage.value = "正在上传 ${item.category}…（${okCount + failCount + 1}/${pending.size}）"
+                    val cloudId = cloud.pushNewItem(item)
+                    if (cloudId != null && cloudId > 0) {
+                        repo.update(item.copy(cloudId = cloudId))
+                        okCount++
+                    } else {
+                        failCount++
+                    }
+                }
+                _syncMessage.value = if (failCount == 0)
+                    "上传完成：成功 $okCount 件"
+                else
+                    "上传完成：成功 $okCount 件，失败 $failCount 件（可稍后重试）"
+            } finally {
+                _syncing.value = false
             }
-            _syncMessage.value = "云端同步完成（${cloudItems.size} 件）"
+        }
+    }
+
+    /**
+     * 手动同步：云端 → 本地。
+     * 拉取云端所有衣物，把本地没有的（按 cloudId 去重）下载到本地（含照片）。
+     */
+    fun pullCloudToLocal() {
+        viewModelScope.launch {
+            if (!cloud.isLoggedIn) {
+                _syncMessage.value = "请先登录云同步"
+                return@launch
+            }
+            _syncing.value = true
+            try {
+                _syncMessage.value = "正在从云端拉取衣物…"
+                val cloudItems = cloud.pullAll()
+                if (cloudItems.isEmpty()) {
+                    _syncMessage.value = "云端暂无衣物数据"
+                    return@launch
+                }
+                val local = repo.getAll()
+                val localCloudIds = local.mapNotNull { it.cloudId }.filter { it > 0 }.toSet()
+
+                var added = 0
+                var photoFail = 0
+                for (ci in cloudItems) {
+                    // 云端有、本地没有对应 cloudId → 下载到本地（含照片）
+                    if (ci.id !in localCloudIds) {
+                        val localPhotoPath = downloadPhoto(ci.photoUrl) ?: ""
+                        if (localPhotoPath.isBlank()) photoFail++
+                        repo.add(
+                            ClothingItem(
+                                photoPath = localPhotoPath,
+                                category = ci.category,
+                                season = ci.season,
+                                color = ci.color,
+                                thickness = ci.thickness,
+                                isWarm = ci.isWarm,
+                                isWaterproof = ci.isWaterproof,
+                                styleTags = ci.styleTags,
+                                note = ci.note,
+                                aiRecognized = false,
+                                cloudId = ci.id
+                            )
+                        )
+                        added++
+                    }
+                }
+                _syncMessage.value = if (photoFail == 0)
+                    "云端拉取完成：新增 $added 件"
+                else
+                    "云端拉取完成：新增 $added 件，其中 $photoFail 件照片下载失败"
+            } finally {
+                _syncing.value = false
+            }
         }
     }
 

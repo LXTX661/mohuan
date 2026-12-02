@@ -84,8 +84,8 @@ fun LoginScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("登录后衣物数据自动保存到云端", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-            Text("卸载重装后登录同一手机号即可找回", fontSize = 13.sp, color = TextSecondary)
+            Text("登录后可手动同步衣物到云端", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text("在衣橱页点「本地→云端」或「云端→本地」", fontSize = 13.sp, color = TextSecondary)
             Spacer(Modifier.height(8.dp))
             Text("未登录也能正常使用，数据仅存本机", fontSize = 12.sp, color = TextSecondary.copy(alpha = 0.8f))
 
@@ -188,7 +188,7 @@ fun LoginScreen(
                 if (loggingIn) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
                 } else {
-                    Text("登录并同步", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("登录", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
 
