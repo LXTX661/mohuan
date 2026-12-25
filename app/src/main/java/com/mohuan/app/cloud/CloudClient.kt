@@ -103,6 +103,20 @@ class CloudClient {
             execute(req)
         }
 
+    /** GET 原始字节（用于下载照片等二进制内容）。失败返回 null。 */
+    suspend fun getBytes(path: String, withAuth: Boolean = true): ByteArray? =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = builder(path, withAuth).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code != 200) return@withContext null
+                    resp.body?.bytes()
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+
     private fun execute(req: Request): CloudResponse {
         return try {
             client.newCall(req).execute().use { resp ->

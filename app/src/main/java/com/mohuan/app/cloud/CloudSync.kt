@@ -95,9 +95,14 @@ class CloudSync(context: Context) {
         return wardrobe.insert(cloudItem)
     }
 
-    /** 更新云端记录（照片可选重传） */
-    suspend fun pushUpdateItem(item: ClothingItem): Boolean {
+    /** 更新云端记录（照片可选重传：withPhoto=true 时重新上传本地照片并回写 photo_url） */
+    suspend fun pushUpdateItem(item: ClothingItem, withPhoto: Boolean = false): Boolean {
         if (!isLoggedIn || item.cloudId <= 0) return false
+        var photoUrl = ""
+        if (withPhoto && item.photoPath.isNotBlank()) {
+            val fileName = item.photoPath.substringAfterLast('/').ifBlank { "photo.jpg" }
+            photoUrl = wardrobe.uploadPhoto(item.photoPath, fileName) ?: ""
+        }
         val cloudItem = CloudWardrobe.CloudItem(
             id = item.cloudId,
             category = item.category,
@@ -108,7 +113,7 @@ class CloudSync(context: Context) {
             isWaterproof = item.isWaterproof,
             styleTags = item.styleTags,
             note = item.note,
-            photoUrl = ""
+            photoUrl = photoUrl
         )
         return wardrobe.update(item.cloudId, cloudItem)
     }

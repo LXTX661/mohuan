@@ -34,7 +34,14 @@ class CloudWardrobe(private val client: CloudClient) {
     }
 
     /**
-     * 上传照片到云存储，返回公开可访问的 URL（失败返回 null）
+     * 上传照片到云存储，返回存储对象 Key（失败返回 null）。
+     *
+     * 实测确认的正确端点（WorkBuddy 云服务 / CloudBase 兼容存储）：
+     * POST /.cloud/storage/object/runtime/users/{uid}/wardrobe/{fileName}
+     *   - 逻辑 bucket 固定为 "runtime"，路径必须带 runtime 前缀
+     *   - header：x-upsert: true、content-type、cache-control
+     *   - 返回 {"Id":"...","Key":"runtime/users/{uid}/wardrobe/xxx.jpg"}
+     * 返回的 Key 可直接作为下载路径（GET /.cloud/storage/object/{Key}）。
      */
     suspend fun uploadPhoto(localPath: String, fileName: String): String? {
         val file = File(localPath)
@@ -42,7 +49,8 @@ class CloudWardrobe(private val client: CloudClient) {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val ext = fileName.substringAfterLast('.', "jpg").ifBlank { "jpg" }
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val path = CloudConfig.STORAGE_PATH + "/objects/" + photoPrefix() + "/" + safeName
+        // 正确路径：object/runtime/users/{uid}/wardrobe/{safeName}
+        val path = CloudConfig.STORAGE_PATH + "/object/runtime/" + photoPrefix() + "/" + safeName
         val contentType = when (ext.lowercase()) {
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -52,16 +60,31 @@ class CloudWardrobe(private val client: CloudClient) {
         val resp = client.postRaw(path, contentType, bytes)
         if (!resp.isSuccess) return null
 
-        // Supabase Storage 上传成功返回 Key 或 Id；workbuddy 云服务封装后尝试从响应取 url/key
+        // 上传成功返回 {"Id":"...","Key":"runtime/users/{uid}/wardrobe/xxx.jpg"}
         val json = resp.json()
-        val returnedUrl = json?.optString("url", "")
         val returnedKey = json?.optString("Key", "")
             ?.ifBlank { json?.optString("key", "") }
-        if (!returnedUrl.isNullOrBlank()) return returnedUrl
-        if (!returnedKey.isNullOrBlank()) return returnedKey
+        if (returnedKey.isNotBlank()) return returnedKey
 
-        // 兜底：返回相对路径 key
-        return "${photoPrefix()}/$safeName"
+        // 兜底：按已知结构拼接 Key（runtime/users/{uid}/wardrobe/{safeName}）
+        return "runtime/${photoPrefix()}/$safeName"
+    }
+
+    /**
+     * 下载照片字节。photoUrl 是上传时返回的存储 Key（形如 runtime/users/{uid}/wardrobe/xxx.jpg）。
+     *
+     * 实测确认的正确端点：
+     * GET /.cloud/storage/object/{photoUrl}，带 Authorization 头，直接返回文件字节。
+     * 失败返回 null。
+     */
+    suspend fun downloadPhoto(photoUrl: String): ByteArray? {
+        if (photoUrl.isBlank()) return null
+        // photoUrl 可能是完整 Key（含 runtime/ 前缀），也可能是旧的相对路径，做兼容处理
+        val key = when {
+            photoUrl.startsWith("runtime/") -> photoUrl
+            else -> "runtime/$photoUrl"
+        }
+        return client.getBytes(CloudConfig.STORAGE_PATH + "/object/" + key, withAuth = true)
     }
 
     /**

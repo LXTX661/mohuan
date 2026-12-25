@@ -204,8 +204,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 手动同步：本地 → 云端。
-     * 把本地所有「尚未上传云端」（cloudId <= 0）的衣物，逐个上传照片+记录到云端，
-     * 成功后回写云端 id。
+     * - 本地「尚未上传云端」（cloudId <= 0）的衣物：上传照片 + 新增记录，回写 cloudId
+     * - 本地「已同步」（cloudId > 0）的衣物：补传照片并回写 photo_url（修复历史版本照片上传失败的脏数据）
      */
     fun pushLocalToCloud() {
         viewModelScope.launch {
@@ -217,14 +217,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val local = repo.getAll()
                 val pending = local.filter { it.cloudId <= 0 }
-                if (pending.isEmpty()) {
-                    _syncMessage.value = "本地衣物均已上传云端，无需同步"
+                val synced = local.filter { it.cloudId > 0 }
+                val total = pending.size + synced.size
+                if (local.isEmpty()) {
+                    _syncMessage.value = "本地暂无衣物，无需同步"
                     return@launch
                 }
                 var okCount = 0
                 var failCount = 0
+                var done = 0
+                // 1. 上传尚未同步的衣物（照片 + 记录）
                 for (item in pending) {
-                    _syncMessage.value = "正在上传 ${item.category}…（${okCount + failCount + 1}/${pending.size}）"
+                    done++
+                    _syncMessage.value = "正在上传 ${item.category}…（${done}/${total}）"
                     val cloudId = cloud.pushNewItem(item)
                     if (cloudId != null && cloudId > 0) {
                         repo.update(item.copy(cloudId = cloudId))
@@ -232,6 +237,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         failCount++
                     }
+                }
+                // 2. 补传已同步衣物的照片（修复历史照片丢失）
+                for (item in synced) {
+                    done++
+                    if (item.photoPath.isBlank()) continue
+                    _syncMessage.value = "正在补传照片 ${item.category}…（${done}/${total}）"
+                    val ok = cloud.pushUpdateItem(item, withPhoto = true)
+                    if (ok) okCount++ else failCount++
                 }
                 _syncMessage.value = if (failCount == 0)
                     "上传完成：成功 $okCount 件"
@@ -304,13 +317,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (url.isBlank()) return ""
         return withContext(Dispatchers.IO) {
             try {
-                val fullUrl = if (url.startsWith("http")) url else "https://mohuan.app.workbuddy.host/.cloud/storage/v1/object/public/" + url
-                val conn = java.net.URL(fullUrl).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-                conn.setRequestProperty("x-wb-webapp-access-key", "wbpk_dfk5Q9U4hM4Tq6sARpkIZF_IxcvWKzeYorXkGoU5GUjkH48ppPBY8Eg")
-                if (conn.responseCode != 200) return@withContext ""
-                val bytes = conn.inputStream.use { it.readBytes() }
+                // 通过云客户端下载（正确端点 + Authorization 头），返回文件字节
+                val bytes = cloud.wardrobe.downloadPhoto(url) ?: return@withContext ""
                 val dir = java.io.File(getApplication<Application>().filesDir, "wardrobe_photos")
                 if (!dir.exists()) dir.mkdirs()
                 val name = "IMG_${System.currentTimeMillis()}.jpg"
