@@ -63,8 +63,8 @@ class CloudWardrobe(private val client: CloudClient) {
         // 上传成功返回 {"Id":"...","Key":"runtime/users/{uid}/wardrobe/xxx.jpg"}
         val json = resp.json()
         val returnedKey = json?.optString("Key", "")
-            ?.ifBlank { json?.optString("key", "") }
-        if (returnedKey.isNotBlank()) return returnedKey
+            ?.ifBlank { json?.optString("key", "") ?: "" }
+        if (!returnedKey.isNullOrBlank()) return returnedKey
 
         // 兜底：按已知结构拼接 Key（runtime/users/{uid}/wardrobe/{safeName}）
         return "runtime/${photoPrefix()}/$safeName"
