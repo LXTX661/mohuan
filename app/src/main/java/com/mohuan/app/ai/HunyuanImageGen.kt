@@ -133,8 +133,8 @@ class HunyuanImageGen {
         return try {
             val json = JSONObject(text)
             val err = json.optJSONObject("error")
-            val zh = err?.optString("message_zh", "")
-            val en = err?.optString("message", "")
+            val zh = err?.optString("message_zh", "") ?: ""
+            val en = err?.optString("message", "") ?: ""
             when {
                 zh.isNotBlank() -> zh
                 en.isNotBlank() -> en
