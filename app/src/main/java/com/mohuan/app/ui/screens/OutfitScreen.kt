@@ -386,7 +386,7 @@ private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * 选衣弹窗：展示衣橱里所有衣物，用户点选一件，围绕它生成搭配。
+ * 选衣弹窗：顶部带「全部/春/夏/秋/冬」季节筛选，用户点选一件，围绕它生成搭配。
  */
 @Composable
 private fun AnchorPickerDialog(
@@ -394,6 +394,15 @@ private fun AnchorPickerDialog(
     onSelect: (ClothingItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // 当前筛选季节，null = 全部
+    var filterSeason by remember { mutableStateOf<Season?>(null) }
+
+    val filtered = if (filterSeason == null) {
+        wardrobe
+    } else {
+        wardrobe.filter { Season.matches(it.season, filterSeason!!) }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("选一件衣服来搭配") },
@@ -401,44 +410,86 @@ private fun AnchorPickerDialog(
             if (wardrobe.isEmpty()) {
                 Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                ) {
-                    items(wardrobe) { item ->
-                        Row(
+                Column {
+                    // 季节筛选条：全部 + 春夏秋冬
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf<Season?>(null, Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER)
+                            .forEach { s ->
+                                val selected = filterSeason == s
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(
+                                            if (selected) AccentTerracotta else WarmBeige,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { filterSeason = s }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        s?.label ?: "全部",
+                                        fontSize = 12.sp,
+                                        color = if (selected) Color.White else TextSecondary,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                    }
+
+                    if (filtered.isEmpty()) {
+                        Text(
+                            "该季节下暂无衣物",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else {
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelect(item) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .heightIn(max = 380.dp)
                         ) {
-                            AsyncImage(
-                                model = item.photoPath,
-                                contentDescription = item.category,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(WarmBeige, RoundedCornerShape(10.dp))
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    listOfNotNull(item.subtype.ifBlank { item.category }, item.color)
-                                        .joinToString(" · "),
-                                    fontSize = 14.sp,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    item.category,
-                                    fontSize = 11.sp,
-                                    color = TextSecondary
-                                )
+                            items(filtered) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelect(item) }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = item.photoPath,
+                                        contentDescription = item.category,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(WarmBeige, RoundedCornerShape(10.dp))
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            listOfNotNull(item.subtype.ifBlank { item.category }, item.color)
+                                                .joinToString(" · "),
+                                            fontSize = 14.sp,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            "${item.category} · ${item.season}",
+                                            fontSize = 11.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = DividerColor, thickness = 0.5.dp)
                             }
                         }
-                        HorizontalDivider(color = DividerColor, thickness = 0.5.dp)
                     }
                 }
             }

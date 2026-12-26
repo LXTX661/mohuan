@@ -184,7 +184,9 @@ class HunyuanImageGen {
         for (i in 0 until limit) {
             val url = urls[i]
             try {
-                val req = Request.Builder().url(url).get().build()
+                // 接口返回的图片地址是 http，强制转 https 下载（Android 9+ 默认拦截明文 http，腾讯 COS 支持 https）
+                val httpsUrl = if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
+                val req = Request.Builder().url(httpsUrl).get().build()
                 val bytes = client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     resp.body?.bytes()
