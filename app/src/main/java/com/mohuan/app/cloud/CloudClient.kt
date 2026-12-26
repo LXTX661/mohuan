@@ -63,6 +63,25 @@ class CloudClient {
             execute(req)
         }
 
+    /**
+     * POST（JSON body），可附带额外请求头。
+     * 用于 PostgREST insert 时带 Prefer: return=representation，让服务端返回新插入的行（含 id）。
+     */
+    suspend fun postWithHeaders(
+        path: String,
+        body: JSONObject,
+        headers: Map<String, String>,
+        withAuth: Boolean = true
+    ): CloudResponse = withContext(Dispatchers.IO) {
+        val req = builder(path, withAuth)
+            .apply {
+                headers.forEach { (k, v) -> header(k, v) }
+            }
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .build()
+        execute(req)
+    }
+
     /** POST 原始 body（用于文件上传） */
     suspend fun postRaw(
         path: String,

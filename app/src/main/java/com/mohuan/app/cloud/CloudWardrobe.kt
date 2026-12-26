@@ -122,6 +122,9 @@ class CloudWardrobe(private val client: CloudClient) {
 
     /**
      * 新增一条衣物记录，返回云端 id（失败返回 null）
+     *
+     * 实测确认：必须带 Prefer: return=representation 头，服务端才会返回新插入的行；
+     * 返回格式为顶层 JSON 数组 [{"id":40, ...}]（而非对象或 items 包裹）。
      */
     suspend fun insert(item: CloudItem): Long? {
         val body = JSONObject().apply {
@@ -135,16 +138,27 @@ class CloudWardrobe(private val client: CloudClient) {
             put("note", item.note)
             put("photo_url", item.photoUrl)
         }
-        val resp = client.post(CloudConfig.DB_PATH + "/clothing_items?select=*", body)
+        val resp = client.postWithHeaders(
+            CloudConfig.DB_PATH + "/clothing_items?select=*",
+            body,
+            mapOf("Prefer" to "return=representation")
+        )
         if (!resp.isSuccess) return null
-        val json = resp.json() ?: return null
-        // PostgREST 带 ?select=* 且 header Prefer:return=representation 时返回新行；否则返回空
-        val id = json.optLong("id", 0)
+
+        // 返回格式实测为顶层数组 [{"id":40, ...}]，优先解析数组
+        val arr = runCatching { JSONArray(resp.body ?: "") }.getOrNull()
+        if (arr != null && arr.length() > 0) {
+            val firstId = arr.optJSONObject(0)?.optLong("id", 0) ?: 0
+            if (firstId > 0) return firstId
+        }
+        // 兼容对象形式
+        val json = resp.json()
+        val id = json?.optLong("id", 0) ?: 0
         if (id > 0) return id
-        // 尝试数组形式
-        val arr = json.optJSONArray("items")
-        val firstId = arr?.optJSONObject(0)?.optLong("id", 0) ?: 0
-        return if (firstId > 0) firstId else null
+        // 兼容 items 包裹形式
+        val itemsArr = json?.optJSONArray("items")
+        val itemsFirstId = itemsArr?.optJSONObject(0)?.optLong("id", 0) ?: 0
+        return if (itemsFirstId > 0) itemsFirstId else null
     }
 
     /**
