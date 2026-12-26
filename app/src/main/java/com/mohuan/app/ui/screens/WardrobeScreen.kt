@@ -365,22 +365,23 @@ private fun WardrobeItemCard(
                     modifier = Modifier.fillMaxSize()
                 )
                 // 云端同步状态小标识：已上传=云(绿)；未上传=未(黑)；已上传但修改未上传=待传(橙)
+                // 精简为一个小圆角图标角标（去文字、缩小尺寸），显得精致
                 val synced = item.cloudId > 0
                 val pendingUpload = synced && item.dirty
-                Row(
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
+                        .padding(5.dp)
+                        .size(20.dp)
                         .background(
                             when {
                                 pendingUpload -> AccentOrange.copy(alpha = 0.92f)
                                 synced -> AccentSage.copy(alpha = 0.92f)
-                                else -> androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)
+                                else -> androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.42f)
                             },
-                            RoundedCornerShape(10.dp)
-                        )
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                            RoundedCornerShape(50)
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         when {
@@ -395,17 +396,6 @@ private fun WardrobeItemCard(
                         },
                         tint = androidx.compose.ui.graphics.Color.White,
                         modifier = Modifier.size(12.dp)
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        when {
-                            pendingUpload -> "待传"
-                            synced -> "云"
-                            else -> "未"
-                        },
-                        color = androidx.compose.ui.graphics.Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
                     )
                 }
             }
