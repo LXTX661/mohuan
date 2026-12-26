@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mohuan.app.MohuanApp
+import com.mohuan.app.ai.ClothingRecognizer
 import com.mohuan.app.ai.HunyuanOutfitAi
+import com.mohuan.app.ai.RecognizedClothing
 import com.mohuan.app.cloud.CloudSync
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
@@ -38,6 +40,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** AI 搭配增强器（腾讯云混元）。失败时自动回退纯规则结果 */
     private val outfitAi = HunyuanOutfitAi()
+
+    /** 衣物拍照识别器（腾讯云混元 hy4-flash 图片理解） */
+    private val clothingRecognizer = ClothingRecognizer()
 
     private val _wardrobe = MutableStateFlow<List<ClothingItem>>(emptyList())
     val wardrobe: StateFlow<List<ClothingItem>> = _wardrobe.asStateFlow()
@@ -159,6 +164,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onDone()
             // 不再自动上传云端，统一由用户手动点「本地→云端」按钮同步
         }
+    }
+
+    /**
+     * 拍照识别衣物：调用混元 hy4-flash 图片理解，识别类别/细分/颜色/厚度/季节/风格。
+     * 成功返回识别结果，失败返回 null（UI 回退手动填写）。
+     */
+    suspend fun recognizeClothing(imagePath: String): RecognizedClothing? {
+        return clothingRecognizer.recognize(imagePath)
     }
 
     fun updateItem(item: ClothingItem) {

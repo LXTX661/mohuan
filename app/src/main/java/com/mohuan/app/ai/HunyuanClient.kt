@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
  * 腾讯云混元（TokenHub）AI 客户端。
  *
  * 调用 OpenAI 兼容的 /v1/chat/completions 接口，Bearer 鉴权。
- * 单次对话、非流式，返回 assistant 文本内容。
+ * 支持纯文本对话与「文本 + 图片」多模态输入（图片以 Base64 data URL 传入）。
  */
 class HunyuanClient {
 
@@ -27,27 +27,73 @@ class HunyuanClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /**
-     * 发起一次对话。
+     * 发起一次纯文本对话。
      *
      * @param system  系统提示词（设定 AI 角色与任务）
-     * @param user    用户输入（衣橱 + 天气 + 候选搭配）
+     * @param user    用户输入
      * @return 成功返回 AI 回复文本；失败返回 null（调用方回退到纯规则结果）
      */
-    suspend fun chat(system: String, user: String): String? = withContext(Dispatchers.IO) {
+    suspend fun chat(system: String, user: String): String? {
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", system)
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", user)
+            })
+        }
+        return post(messages)
+    }
+
+    /**
+     * 发起一次「文本 + 图片」多模态对话（用于拍照识别衣物）。
+     *
+     * @param system      系统提示词
+     * @param userText    文本指令
+     * @param imageBase64 图片的纯 Base64 编码（不含 data: 前缀）
+     * @param mimeType    图片 MIME 类型，如 "image/jpeg" / "image/png"
+     * @return 成功返回 AI 回复文本；失败返回 null
+     */
+    suspend fun chatWithImage(
+        system: String,
+        userText: String,
+        imageBase64: String,
+        mimeType: String = "image/jpeg"
+    ): String? {
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", system)
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                // content 为数组：先图片，后文本指令
+                put("content", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("type", "image_url")
+                        put("image_url", JSONObject().apply {
+                            put("url", "data:$mimeType;base64,$imageBase64")
+                        })
+                    })
+                    put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", userText)
+                    })
+                })
+            })
+        }
+        return post(messages)
+    }
+
+    /** 发送请求并解析文本内容 */
+    private suspend fun post(messages: JSONArray): String? = withContext(Dispatchers.IO) {
         if (!HunyuanConfig.ENABLED) return@withContext null
         try {
             val body = JSONObject().apply {
                 put("model", HunyuanConfig.MODEL)
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", system)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", user)
-                    })
-                })
+                put("messages", messages)
                 put("stream", false)
                 // 降低随机性，让输出更稳定、可解析
                 put("temperature", 0.3)
