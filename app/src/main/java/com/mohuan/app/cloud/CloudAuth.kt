@@ -145,10 +145,13 @@ class CloudAuth(private val client: CloudClient) {
             return null
         }
 
-        // 用户 id：优先取 user.id，其次取 sub 字段
+        // 用户 id：优先取 user.id，其次取 sub 字段，最后从 token JWT 解析 sub 兜底
         val userObj = sessionJson.optJSONObject("user")
-        val uid = (userObj?.optString("id", "") ?: "")
+        var uid = (userObj?.optString("id", "") ?: "")
             .ifBlank { sessionJson.optString("sub", "") }
+        if (uid.isBlank()) {
+            uid = parseSubFromToken(accessToken)
+        }
 
         client.accessToken = accessToken
         client.userId = uid.ifBlank { null }
@@ -176,6 +179,18 @@ class CloudAuth(private val client: CloudClient) {
      * 实际等于项目 ID（project id），从云服务公开配置读取；缺省时留空（服务端可能用环境 ID 兜底）。
      */
     private fun resolveClientId(): String = CloudConfig.PROJECT_ID
+
+    /**
+     * 从 access_token（JWT）的 payload 里解析 sub 字段作为 uid 兜底。
+     */
+    private fun parseSubFromToken(token: String): String {
+        return runCatching {
+            val parts = token.split('.')
+            if (parts.size < 2) return ""
+            val json = String(android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))
+            JSONObject(json).optString("sub", "")
+        }.getOrDefault("")
+    }
 
     /**
      * 退出登录

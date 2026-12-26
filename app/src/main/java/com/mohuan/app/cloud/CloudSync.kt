@@ -31,11 +31,33 @@ class CloudSync(context: Context) {
     /** 启动时恢复已保存的登录状态 */
     fun restoreSession() {
         val token = prefs.getString("access_token", null)
-        val uid = prefs.getString("user_id", null)
         if (!token.isNullOrBlank()) {
             client.accessToken = token
+            // 优先用已保存的 user_id；若为空（旧版本未正确保存），从 token JWT 的 sub 兜底解析
+            var uid = prefs.getString("user_id", null)
+            if (uid.isNullOrBlank()) {
+                uid = parseUidFromToken(token)
+                if (!uid.isNullOrBlank()) {
+                    prefs.edit().putString("user_id", uid).apply()
+                }
+            }
             client.userId = uid
         }
+    }
+
+    /**
+     * 从 access_token（JWT）的 payload 里解析 sub 字段作为 uid 兜底。
+     * token 形如 header.payload.signature，payload 是 base64url 编码的 JSON，其中 sub 即用户 id。
+     */
+    private fun parseUidFromToken(token: String): String? {
+        return runCatching {
+            val parts = token.split('.')
+            if (parts.size < 2) return null
+            val payload = parts[1]
+            val json = String(android.util.Base64.decode(payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))
+            val obj = org.json.JSONObject(json)
+            obj.optString("sub", "").ifBlank { null }
+        }.getOrNull()
     }
 
     fun saveSession(phone: String) {
