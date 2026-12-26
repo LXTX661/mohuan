@@ -31,22 +31,23 @@ class OutfitEngine {
      * @param weather  实时天气
      * @param season   目标季节（「今日推荐」时传当前季节，但仍按实时温度决定层级）
      */
-    fun recommend(wardrobe: List<ClothingItem>, weather: WeatherInfo, season: Season): OutfitRecommendation {
-        return recommendInternal(wardrobe, weather, season, todayMode = false)
+    fun recommend(wardrobe: List<ClothingItem>, weather: WeatherInfo, season: Season, shuffle: Boolean = false): OutfitRecommendation {
+        return recommendInternal(wardrobe, weather, season, todayMode = false, shuffle = shuffle)
     }
 
     /**
      * 「今日推荐」：按当前实时气温，不锁定季节，把衣橱里适合当前温度的所有衣物都纳入搭配。
      */
-    fun recommendToday(wardrobe: List<ClothingItem>, weather: WeatherInfo): OutfitRecommendation {
-        return recommendInternal(wardrobe, weather, Season.ALL_SEASON, todayMode = true)
+    fun recommendToday(wardrobe: List<ClothingItem>, weather: WeatherInfo, shuffle: Boolean = false): OutfitRecommendation {
+        return recommendInternal(wardrobe, weather, Season.ALL_SEASON, todayMode = true, shuffle = shuffle)
     }
 
     private fun recommendInternal(
         wardrobe: List<ClothingItem>,
         weather: WeatherInfo,
         season: Season,
-        todayMode: Boolean
+        todayMode: Boolean,
+        shuffle: Boolean = false
     ): OutfitRecommendation {
         val tips = mutableListOf<String>()
         val temp = weather.temperature
@@ -90,7 +91,7 @@ class OutfitEngine {
         if (temp > 28) tips.add("天气炎热，选轻薄透气面料，注意防晒。")
 
         // 5. 组装穿搭组合
-        val outfits = buildOutfits(layer, tops, outerwear, bottoms, dresses, shoes, accessories, condition, temp)
+        val outfits = buildOutfits(layer, tops, outerwear, bottoms, dresses, shoes, accessories, condition, temp, shuffle)
             .sortedByDescending { it.score }
 
         // 6. 若衣物不足，给出提示
@@ -112,22 +113,30 @@ class OutfitEngine {
         shoes: List<ClothingItem>,
         accessories: List<ClothingItem>,
         condition: WeatherCondition,
-        temp: Double
+        temp: Double,
+        shuffle: Boolean = false
     ): List<Outfit> {
         val result = mutableListOf<Outfit>()
+        val rnd = kotlin.random.Random
+
+        // shuffle 模式下给每套的 score 加一个小幅随机抖动，让「刷新」后的排序/展示批次发生变化
+        fun jitterScore(base: Int): Int =
+            if (shuffle) (base + rnd.nextInt(-8, 9)).coerceIn(0, 100) else base
 
         // 连衣裙方案（若有）
         if (dresses.isNotEmpty()) {
-            for (dress in dresses.take(3)) {
+            val dressList = if (shuffle) dresses.shuffled() else dresses
+            for (dress in dressList.take(3)) {
                 val shoe = pickShoes(shoes, condition, temp)
                 val outerCandidates: List<ClothingItem?> = if (temp >= 22) {
                     listOf(null)
                 } else {
-                    outerwear.sortedByDescending { outerTempFit(it, temp) }.ifEmpty { listOf(null) }
-                }
+                    val sortedOuter = outerwear.sortedByDescending { outerTempFit(it, temp) }
+                    if (shuffle) sortedOuter.shuffled() else sortedOuter
+                }.ifEmpty { listOf(null) }
                 for (out in outerCandidates) {
                     val acc = pickAccessory(accessories, condition, temp)
-                    val score = scoreOutfit(listOfNotNull(dress, out, shoe, acc))
+                    val score = jitterScore(scoreOutfit(listOfNotNull(dress, out, shoe, acc)))
                     result.add(
                         Outfit(
                             name = "裙装方案",
@@ -156,8 +165,16 @@ class OutfitEngine {
             val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                 .ifEmpty { tops }
 
-            val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
-            val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+            val topPicks = if (shuffle) {
+                outerTops.shuffled().take(4)
+            } else {
+                outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+            }
+            val bottomPicks = if (shuffle) {
+                bottoms.shuffled().take(4)
+            } else {
+                bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+            }
 
             // 外套候选：把所有「适合当前温度」的外套都纳入，每件都生成一套搭配，
             // 避免「多件同类型外套（如两件羽绒服）只进一件」的遗漏。
@@ -166,7 +183,7 @@ class OutfitEngine {
                 listOf(null)
             } else {
                 val suitable = outerwear.sortedByDescending { outerTempFit(it, temp) }
-                if (suitable.isEmpty()) listOf(null) else suitable
+                if (suitable.isEmpty()) listOf(null) else if (shuffle) suitable.shuffled() else suitable
             }
 
             for (top in topPicks) {
@@ -185,7 +202,7 @@ class OutfitEngine {
                         val acc = pickAccessory(accessories, condition, temp)
 
                         val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
-                        val score = scoreOutfit(items)
+                        val score = jitterScore(scoreOutfit(items))
 
                         val name = when {
                             layer.needLayering && inner != null -> "保暖叠穿"
@@ -355,16 +372,22 @@ class OutfitEngine {
     fun recommendForItem(
         anchor: ClothingItem,
         wardrobe: List<ClothingItem>,
-        weather: WeatherInfo
+        weather: WeatherInfo,
+        shuffle: Boolean = false
     ): OutfitRecommendation {
         val temp = weather.temperature
         val condition = weather.condition
         val layer = Layer.fromTemperature(temp)
+        val rnd = kotlin.random.Random
+        // shuffle 模式下给 score 加小幅抖动，让「刷新」后批次顺序变化
+        fun jitterScore(base: Int): Int =
+            if (shuffle) (base + rnd.nextInt(-8, 9)).coerceIn(0, 100) else base
 
         val others = wardrobe.filter { it.id != anchor.id }
-        val tops = others.filter { it.category == ClothingCategory.TOP.label }
-        val outerwear = others.filter { it.category == ClothingCategory.OUTERWEAR.label }
-        val bottoms = others.filter { it.category == ClothingCategory.BOTTOM.label }
+        // shuffle 时先打乱各类候选，让每次刷新选中的搭配不同（否则候选排序固定，刷新结果不变）
+        val tops = others.filter { it.category == ClothingCategory.TOP.label }.let { if (shuffle) it.shuffled() else it }
+        val outerwear = others.filter { it.category == ClothingCategory.OUTERWEAR.label }.let { if (shuffle) it.shuffled() else it }
+        val bottoms = others.filter { it.category == ClothingCategory.BOTTOM.label }.let { if (shuffle) it.shuffled() else it }
         val dresses = others.filter { it.category == ClothingCategory.DRESS.label }
         val shoes = others.filter { it.category == ClothingCategory.SHOES.label }
         val accessories = others.filter { it.category == ClothingCategory.ACCESSORY.label }
@@ -376,11 +399,11 @@ class OutfitEngine {
             // 选中的是「上装」：固定为上装，补齐下装 + 鞋子（+ 外套）
             ClothingCategory.TOP -> {
                 val isInner = anchor.subtype == ClothingSubtype.BASE_LAYER.label
-                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+                val bottomPicks = if (shuffle) bottoms.take(4) else bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
                 for (bottom in bottomPicks) {
                     if (!colorHarmony(anchor.color, bottom.color)) continue
                     val shoe = pickShoes(shoes, condition, temp)
-                    val outers = outerOptions(outerwear, temp)
+                    val outers = outerOptions(outerwear, temp, shuffle)
                     for (out in outers) {
                         // 内搭型上装（保暖内搭）作主上装时，寒冷天搭配外套；否则直接作为上装
                         val (top, inner) = if (isInner && layer.needLayering) {
@@ -397,7 +420,7 @@ class OutfitEngine {
                                 reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」为核心搭配",
                                 tags = buildTags(top ?: anchor, bottom, inner),
                                 inner = inner,
-                                score = scoreOutfit(items)
+                                score = jitterScore(scoreOutfit(items))
                             )
                         )
                     }
@@ -413,8 +436,8 @@ class OutfitEngine {
                 }
                 val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                     .ifEmpty { tops }
-                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
-                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
                     for (bottom in bottomPicks) {
                         if (!colorHarmony(top.color, bottom.color)) continue
@@ -429,7 +452,7 @@ class OutfitEngine {
                                 reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为外套",
                                 tags = buildTags(top, bottom, inner),
                                 inner = inner,
-                                score = scoreOutfit(items)
+                                score = jitterScore(scoreOutfit(items))
                             )
                         )
                     }
@@ -445,12 +468,12 @@ class OutfitEngine {
                 }
                 val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                     .ifEmpty { tops }
-                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+                val topPicks = if (shuffle) outerTops.take(4) else outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
                 for (top in topPicks) {
                     if (!colorHarmony(top.color, anchor.color)) continue
                     val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                     val shoe = pickShoes(shoes, condition, temp)
-                    val outers = outerOptions(outerwear, temp)
+                    val outers = outerOptions(outerwear, temp, shuffle)
                     for (out in outers) {
                         val items = listOfNotNull(inner, top, out, anchor, shoe)
                         result.add(
@@ -461,7 +484,7 @@ class OutfitEngine {
                                 reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为下装",
                                 tags = buildTags(top, anchor, inner),
                                 inner = inner,
-                                score = scoreOutfit(items)
+                                score = jitterScore(scoreOutfit(items))
                             )
                         )
                     }
@@ -471,7 +494,7 @@ class OutfitEngine {
             // 选中的是「连衣裙」：固定为裙装，补齐鞋子（+ 外套）
             ClothingCategory.DRESS -> {
                 val shoe = pickShoes(shoes, condition, temp)
-                val outers = outerOptions(outerwear, temp)
+                val outers = outerOptions(outerwear, temp, shuffle)
                 for (out in outers) {
                     val items = listOfNotNull(anchor, out, shoe)
                     result.add(
@@ -481,7 +504,7 @@ class OutfitEngine {
                             shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
                             reason = "以你选的连衣裙为核心搭配",
                             tags = listOf("连衣裙", anchor.color),
-                            score = scoreOutfit(items)
+                            score = jitterScore(scoreOutfit(items))
                         )
                     )
                 }
@@ -496,13 +519,13 @@ class OutfitEngine {
                 }
                 val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                     .ifEmpty { tops }
-                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
-                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
                     for (bottom in bottomPicks) {
                         if (!colorHarmony(top.color, bottom.color)) continue
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
-                        val outers = outerOptions(outerwear, temp)
+                        val outers = outerOptions(outerwear, temp, shuffle)
                         for (out in outers) {
                             val items = listOfNotNull(inner, top, out, bottom, anchor)
                             result.add(
@@ -513,7 +536,7 @@ class OutfitEngine {
                                     reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为鞋子",
                                     tags = buildTags(top, bottom, inner),
                                     inner = inner,
-                                    score = scoreOutfit(items)
+                                    score = jitterScore(scoreOutfit(items))
                                 )
                             )
                         }
@@ -530,13 +553,13 @@ class OutfitEngine {
                 }
                 val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                     .ifEmpty { tops }
-                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
-                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
                     for (bottom in bottomPicks) {
                         if (!colorHarmony(top.color, bottom.color)) continue
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
-                        val outers = outerOptions(outerwear, temp)
+                        val outers = outerOptions(outerwear, temp, shuffle)
                         for (out in outers) {
                             val items = listOfNotNull(inner, top, out, bottom, pickShoes(shoes, condition, temp), anchor)
                             result.add(
@@ -548,7 +571,7 @@ class OutfitEngine {
                                     reason = "以你选的配饰为点缀",
                                     tags = buildTags(top, bottom, inner),
                                     inner = inner,
-                                    score = scoreOutfit(items)
+                                    score = jitterScore(scoreOutfit(items))
                                 )
                             )
                         }
@@ -570,9 +593,9 @@ class OutfitEngine {
     }
 
     /** 外套选项：温度 >=22℃ 时返回 [null]（不穿外套），否则按适配度排序返回所有外套 */
-    private fun outerOptions(outerwear: List<ClothingItem>, temp: Double): List<ClothingItem?> {
+    private fun outerOptions(outerwear: List<ClothingItem>, temp: Double, shuffle: Boolean = false): List<ClothingItem?> {
         if (temp >= 22) return listOf(null)
-        return outerwear.sortedByDescending { outerTempFit(it, temp) }.ifEmpty { listOf(null) }
+        return if (shuffle) outerwear.ifEmpty { listOf(null) } else outerwear.sortedByDescending { outerTempFit(it, temp) }.ifEmpty { listOf(null) }
     }
 
     private fun weatherSummary(weather: WeatherInfo): String =

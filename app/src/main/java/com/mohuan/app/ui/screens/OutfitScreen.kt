@@ -110,7 +110,36 @@ fun OutfitScreen(
 
         if (anchorRecommendation != null) {
             item {
-                SectionTitle("为你选的衣服搭配 · 共 ${anchorRecommendation!!.outfits.size} 套")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "为你选的衣服搭配 · 共 ${anchorRecommendation!!.outfits.size} 套",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 2
+                    )
+                    // 看完搭配后一键恢复默认推荐
+                    TextButton(
+                        onClick = { vm.clearAnchorRecommendation() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("恢复默认", fontSize = 13.sp)
+                    }
+                }
+            }
+            item {
+                RefreshRow(
+                    text = "换一批（围绕这件衣服再推荐一批）",
+                    onClick = { vm.refreshOutfits() }
+                )
             }
             items(anchorRecommendation!!.outfits) { outfit ->
                 OutfitCard(outfit)
@@ -122,7 +151,29 @@ fun OutfitScreen(
 
         if (recommendation != null && recommendation!!.outfits.isNotEmpty()) {
             item {
-                SectionTitle("为你推荐 · 共 ${recommendation!!.outfits.size} 套")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "为你推荐 · 共 ${recommendation!!.outfits.size} 套",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 2
+                    )
+                    TextButton(
+                        onClick = { vm.refreshOutfits() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("刷新一批", fontSize = 13.sp)
+                    }
+                }
             }
             items(recommendation!!.outfits) { outfit ->
                 OutfitCard(outfit)
@@ -135,6 +186,23 @@ fun OutfitScreen(
                 EmptyWardrobeCard(onAdd, wardrobe.isEmpty())
             }
         }
+    }
+}
+
+/** 「换一批」按钮行：位于搭配列表上方，点一下刷新一批新的搭配 */
+@Composable
+private fun RefreshRow(text: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 2.dp),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(vertical = 8.dp)
+    ) {
+        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 13.sp)
     }
 }
 

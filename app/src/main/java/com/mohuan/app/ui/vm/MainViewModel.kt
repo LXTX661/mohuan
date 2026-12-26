@@ -77,6 +77,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _anchorRecommendation = MutableStateFlow<OutfitRecommendation?>(null)
     val anchorRecommendation: StateFlow<OutfitRecommendation?> = _anchorRecommendation.asStateFlow()
 
+    /** 当前选中的「指定搭配」衣服（用于刷新时重新生成，clearAnchorRecommendation 时清空） */
+    private var anchorItem: ClothingItem? = null
+
     // 登录状态（云端同步）
     private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
@@ -508,18 +511,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshRecommendation() {
+    fun refreshRecommendation(shuffle: Boolean = false) {
         val w = _weather.value ?: return
         // 1. 先用本地规则引擎同步生成推荐（秒开，不阻塞）
         val ruleResult = if (_isTodayRecommend.value) {
-            outfitEngine.recommendToday(_wardrobe.value, w)
+            outfitEngine.recommendToday(_wardrobe.value, w, shuffle)
         } else {
-            outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+            outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value, shuffle)
         }
         _recommendation.value = ruleResult
 
         // 2. 后台调用混元 AI 增强：成功后替换为 AI 优化过的结果，失败保持规则结果
-        if (ruleResult.outfits.isNotEmpty()) {
+        //    注意：shuffle（刷新一批）时不走 AI 增强，避免 AI 校验把随机结果拉回固定排序
+        if (!shuffle && ruleResult.outfits.isNotEmpty()) {
             viewModelScope.launch {
                 val enhanced = outfitAi.enhance(_wardrobe.value, w, ruleResult.outfits)
                 if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
@@ -536,13 +540,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 「指定一件衣服搭配」：围绕用户选中的 [anchor] 衣服，生成完整穿搭（上装/下装/鞋子等）。
      * 无需天气也可基于衣橱结构搭配；有天气时进一步按温度/降雨选外套与鞋子。
+     * @param shuffle true 时打乱候选并抖动评分，用于「刷新一批」拿到不同搭配
      */
-    fun recommendForItem(anchor: ClothingItem) {
+    fun recommendForItem(anchor: ClothingItem, shuffle: Boolean = false) {
+        anchorItem = anchor
         val w = _weather.value
         val all = _wardrobe.value
         viewModelScope.launch {
             val result = if (w != null) {
-                outfitEngine.recommendForItem(anchor, all, w)
+                outfitEngine.recommendForItem(anchor, all, w, shuffle)
             } else {
                 // 无天气数据：用默认 18℃ 兜底，仍能按衣橱结构搭配
                 val fallback = WeatherInfo(
@@ -551,15 +557,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tempMin = 15.0, tempMax = 22.0, humidity = 50,
                     precipProbability = 0, weatherCode = 0
                 )
-                outfitEngine.recommendForItem(anchor, all, fallback)
+                outfitEngine.recommendForItem(anchor, all, fallback, shuffle)
             }
             _anchorRecommendation.value = result
         }
     }
 
-    /** 清除「指定一件衣服搭配」的结果（关闭弹窗时调用） */
+    /**
+     * 刷新一批穿搭：
+     * - 若当前正在看「指定一件衣服搭配」，就围绕那件衣服换一批；
+     * - 否则刷新「今日推荐/季节推荐」换一批。
+     */
+    fun refreshOutfits() {
+        val anchor = anchorItem
+        if (anchor != null) {
+            recommendForItem(anchor, shuffle = true)
+        } else {
+            refreshRecommendation(shuffle = true)
+        }
+    }
+
+    /** 清除「指定一件衣服搭配」的结果，回到默认推荐（看完搭配方案后「恢复默认」） */
     fun clearAnchorRecommendation() {
         _anchorRecommendation.value = null
+        anchorItem = null
     }
 
     fun clearError() { _error.value = null }
