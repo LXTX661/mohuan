@@ -48,6 +48,7 @@ fun OutfitScreen(
     val error by vm.error.collectAsState()
     val season by vm.currentSeason.collectAsState()
     val wardrobe by vm.wardrobe.collectAsState()
+    val isToday by vm.isTodayRecommend.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
 
     if (showCityDialog) {
@@ -83,7 +84,7 @@ fun OutfitScreen(
         }
 
         item {
-            SeasonSelector(season, isToday = vm.isTodayRecommend.collectAsState().value) { vm.selectSeasonOrToday(it) }
+            SeasonSelector(season, isToday) { vm.selectSeasonOrToday(it) }
         }
 
         if (recommendation != null && recommendation!!.outfits.isNotEmpty()) {
