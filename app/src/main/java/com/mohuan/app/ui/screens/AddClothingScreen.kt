@@ -144,7 +144,10 @@ fun AddClothingScreen(
             }
 
             // 分类标签
-            LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) { category = it }
+            LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) {
+                category = it
+                subtype = "" // 切换类别时清空细分类型，避免残留不匹配的值
+            }
 
             // 细分类型（随类别联动）
             MultiLabeledChips(

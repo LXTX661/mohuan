@@ -253,7 +253,10 @@ private fun EditClothingScreen(
                     .background(WarmBeige, RoundedCornerShape(16.dp))
             )
 
-            LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) { category = it }
+            LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) {
+                category = it
+                subtype = "" // 切换类别时清空细分类型
+            }
             MultiLabeledChips(
                 "细分类型",
                 ClothingSubtype.byCategoryLabel(category).map { it.label },

@@ -267,7 +267,7 @@ class OutfitEngine {
         if (colors.distinct().size >= 2) score += 4
 
         // 风格：重叠越多越协调
-        val styles = items.flatMap { it.styleTags.split(",").map { s -> s.trim() }.filter { s.isNotBlank() } }
+        val styles = items.flatMap { it.styleTags.split(",").map { s -> s.trim() }.filter { it.isNotBlank() } }
         val dup = styles.size - styles.distinct().size
         if (dup > 0) score += minOf(dup * 4, 8)
 
