@@ -20,9 +20,15 @@ import java.util.concurrent.TimeUnit
  *
  * 接口（TokenHub，OpenAI 兼容协议）：
  * POST https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/generation
- *   model = "hy-image-v3.5", task_type = "image2image", generation_mode = "single_realistic"
+ *   model = "hy-image-v3.5", task_type = "image2image", generation_mode = "single_non_local_edit"
  *   messages[0].content = [ {image_url(参考图 base64)}, {text(美化指令)} ]
- * 返回：data[n].url（临时地址，12 小时有效）或 choices[0].delta.image.url
+ * 返回：choices[0].delta.image.url
+ *
+ * 注意：带参考图（image_url）时必须用单图「编辑」模式：
+ *   - single_non_local_edit：参考生成（保留主体、整体改画风/背景/构图）——本项目用它做「同款美化」
+ *   - single_local_edit：局部编辑（只改局部，其余不动）
+ *   不能用 single_realistic / single_non_realistic（那是 text2image 专用，不接受图片输入，
+ *   会报 "The selected generation_mode does not support image input"）
  */
 class HunyuanImageGen {
 
@@ -71,7 +77,9 @@ class HunyuanImageGen {
             val body = JSONObject().apply {
                 put("model", "hy-image-v3.5")
                 put("task_type", "image2image")
-                put("generation_mode", "single_realistic")
+                // 带参考图必须用图片编辑类模式（single_non_local_edit = 参考生成/整图改写）
+                // 不能用 single_realistic（文生图专用，传图会报 generation_mode does not support image input）
+                put("generation_mode", "single_non_local_edit")
                 put("messages", JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "user")
