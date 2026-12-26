@@ -105,6 +105,96 @@ class HunyuanOutfitAi : OutfitAi {
         return enhanced.ifEmpty { candidates }
     }
 
+    private val scenarioPrompt = """
+        你是一位穿搭顾问。用户会给你：当前天气、候选搭配清单（每套含衣物角色、颜色、风格、以及图片对应关系），以及用户输入的一句话「场景需求」（例如「去上班」「约会」「去海边玩」「参加面试」「运动健身」「去海边」等）。
+        你会同时收到候选搭配涉及的衣服照片，请**优先看照片里实际的样式/颜色/风格**判断，文字信息为辅。
+
+        你的任务：从候选搭配里挑出**最适合该场景**的搭配（0~5 套），按适合程度从高到低排序，并为每套写一句简短理由（30字内，说明为什么适合这个场景）。
+        如果某套完全不适合该场景，就不要选它。若没有任何一套适合，就返回空数组 []。
+
+        严格只输出 JSON 数组，不要任何其他文字，index 是候选序号从 0 开始：
+        [
+          {"index": 3, "reason": "商务感强的西装+皮鞋，适合面试场合"},
+          {"index": 0, "reason": "整洁干净的休闲搭配，通勤也方便"}
+        ]
+    """.trimIndent()
+
+    override suspend fun filterByScenario(
+        wardrobe: List<ClothingItem>,
+        weather: WeatherInfo,
+        candidates: List<Outfit>,
+        scenario: String,
+        season: Season?
+    ): List<Outfit> {
+        if (candidates.isEmpty() || scenario.isBlank()) return emptyList()
+
+        // 1. 收集候选搭配涉及的衣物图片（复用 enhance 的逻辑）
+        val imageItems = collectImageItems(candidates)
+        val imageIndex: Map<Long, Int> = imageItems.mapIndexed { i, it -> it.id to i }.toMap()
+        val images = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            imageItems.mapNotNull { item ->
+                ImageBase64.encode(item.photoPath, maxDim = 800, quality = 80)?.let { b64 -> b64 to ImageBase64.JPEG_MIME }
+            }
+        }
+
+        // 2. 构造用户提示：天气 + 目标场景 + 候选清单
+        val sb = StringBuilder()
+        sb.append("【当前天气】城市：${weather.cityName}，${weather.weatherDesc}，")
+        sb.append("当前气温 ${weather.temperature.toInt()}℃。\n")
+        if (season != null) sb.append("【季节】${season.label}\n")
+        sb.append("【用户的场景需求】「$scenario」\n\n")
+        sb.append("【候选搭配】共 ${candidates.size} 套（序号从 0 开始，括号里是图号）：\n")
+        candidates.forEachIndexed { i, o ->
+            val parts = mutableListOf<String>()
+            fun ref(it: ClothingItem): String {
+                val imgNo = imageIndex[it.id]?.let { n -> "@图${n + 1}" } ?: ""
+                return "${it.subtype.ifBlank { it.category }}(${it.color})$imgNo"
+            }
+            o.inner?.let { parts.add("内搭:${ref(it)}") }
+            o.top?.let { parts.add("上装:${ref(it)}") }
+            o.outerwear?.let { parts.add("外套:${ref(it)}") }
+            o.bottom?.let { parts.add("下装:${ref(it)}") }
+            o.dress?.let { parts.add("连衣裙:${ref(it)}") }
+            o.shoes?.let { parts.add("鞋子:${ref(it)}") }
+            if (o.style.isNotBlank()) parts.add("风格:${o.style}")
+            sb.append("[$i] ").append(parts.joinToString(" + ")).append("\n")
+        }
+
+        val reply = if (images.isNotEmpty()) {
+            client.chatWithImages(scenarioPrompt, sb.toString(), images)
+        } else {
+            client.chat(scenarioPrompt, sb.toString())
+        } ?: return emptyList()
+
+        // 3. 解析 AI 返回 {index, reason} 数组
+        return try {
+            val cleaned = reply
+                .replace(Regex("```[a-zA-Z]*"), "")
+                .replace("```", "")
+                .trim()
+                .let { s ->
+                    val start = s.indexOf('[')
+                    val end = s.lastIndexOf(']')
+                    if (start >= 0 && end > start) s.substring(start, end + 1) else s
+                }
+            val arr = JSONArray(cleaned)
+            val byIndex = candidates.mapIndexed { i, o -> i to o }.toMap()
+            val result = mutableListOf<Outfit>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val idx = o.optInt("index", -1)
+                val outfit = byIndex[idx] ?: continue
+                val reason = o.optString("reason", "").trim()
+                if (result.none { it.items.map { x -> x.id }.sorted() == outfit.items.map { x -> x.id }.sorted() }) {
+                    result.add(if (reason.isNotBlank()) outfit.copy(reason = reason) else outfit)
+                }
+            }
+            result
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     /**
      * 收集候选搭配涉及的衣物（去重、保序），最多 16 件，避免一次发太多图。
      * 顺序：按候选搭配先后 + 每套内部的角色顺序。

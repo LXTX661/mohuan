@@ -52,8 +52,13 @@ fun OutfitScreen(
     val wardrobe by vm.wardrobe.collectAsState()
     val isToday by vm.isTodayRecommend.collectAsState()
     val anchorRecommendation by vm.anchorRecommendation.collectAsState()
+    val scenarioRecommendation by vm.scenarioRecommendation.collectAsState()
+    val scenarioQuery by vm.scenarioQuery.collectAsState()
+    val scenarioLoading by vm.scenarioLoading.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
     var showAnchorPicker by remember { mutableStateOf(false) }
+    // 主界面场景搜索输入框的本地文本
+    var scenarioInput by remember { mutableStateOf("") }
 
     if (showCityDialog) {
         CityInputDialog(
@@ -100,6 +105,60 @@ fun OutfitScreen(
 
         item {
             SeasonSelector(season, isToday) { vm.selectSeasonOrToday(it) }
+        }
+
+        item {
+            // 场景搜索：输入「要去哪/去干嘛」，筛选合适搭配
+            ScenarioSearchBar(
+                value = scenarioInput,
+                loading = scenarioLoading,
+                onValueChange = {
+                    scenarioInput = it
+                    // 清空输入时同时清掉搜索结果
+                    if (it.isBlank()) vm.clearScenarioSearch()
+                },
+                onSearch = {
+                    if (scenarioInput.isNotBlank()) vm.searchByScenario(scenarioInput)
+                }
+            )
+        }
+
+        // 场景搜索结果
+        if (scenarioQuery.isNotBlank() && scenarioRecommendation != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "适合「${scenarioQuery}」的搭配 · 共 ${scenarioRecommendation!!.outfits.size} 套",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 2
+                    )
+                    TextButton(
+                        onClick = {
+                            vm.clearScenarioSearch()
+                            scenarioInput = ""
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("收起", fontSize = 13.sp)
+                    }
+                }
+            }
+            items(scenarioRecommendation!!.outfits) { outfit ->
+                OutfitCard(outfit)
+            }
+            scenarioRecommendation!!.tips.forEach { tip ->
+                item { TipRow(tip) }
+            }
         }
 
         item {
@@ -212,6 +271,55 @@ private fun RefreshRow(text: String, onClick: () -> Unit) {
         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(text, fontSize = 13.sp)
+    }
+}
+
+/**
+ * 主界面「场景搜索」输入框：输入「我要去哪/去干嘛」，点搜索筛选合适搭配。
+ */
+@Composable
+private fun ScenarioSearchBar(
+    value: String,
+    loading: Boolean,
+    onValueChange: (String) -> Unit,
+    onSearch: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text("要去哪/去干嘛？如 上班、约会、逛街", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (value.isNotBlank()) {
+                    IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Filled.Clear, contentDescription = "清除", modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = onSearch,
+            enabled = value.isNotBlank() && !loading,
+            colors = ButtonDefaults.buttonColors(containerColor = AccentTerracotta),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+            } else {
+                Text("搜索", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -473,11 +581,16 @@ private fun AnchorPickerDialog(
 ) {
     // 当前筛选季节，null = 全部
     var filterSeason by remember { mutableStateOf<Season?>(null) }
+    // 搜索词：按 颜色 / 风格 / 细分 / 类别 过滤
+    var query by remember { mutableStateOf("") }
 
-    val filtered = if (filterSeason == null) {
-        wardrobe
-    } else {
-        wardrobe.filter { Season.matches(it.season, filterSeason!!) }
+    val kw = query.trim()
+    val filtered = wardrobe.filter { item ->
+        val seasonOk = filterSeason == null || Season.matches(item.season, filterSeason!!)
+        val kwOk = kw.isBlank() || listOf(
+            item.color, item.styleTags, item.subtype, item.category, item.note
+        ).any { it.contains(kw, ignoreCase = true) }
+        seasonOk && kwOk
     }
 
     AlertDialog(
@@ -488,6 +601,26 @@ private fun AnchorPickerDialog(
                 Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
             } else {
                 Column {
+                    // 搜索框：输入颜色/风格搜索衣物
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("搜颜色/风格，如 蓝色、休闲", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (query.isNotBlank()) {
+                                IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "清除", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    )
+
                     // 季节筛选条：全部 + 春夏秋冬
                     Row(
                         modifier = Modifier
@@ -521,7 +654,7 @@ private fun AnchorPickerDialog(
 
                     if (filtered.isEmpty()) {
                         Text(
-                            "该季节下暂无衣物",
+                            if (kw.isNotBlank()) "没找到匹配「$kw」的衣物" else "该季节下暂无衣物",
                             color = TextSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(vertical = 16.dp)
@@ -558,7 +691,11 @@ private fun AnchorPickerDialog(
                                             fontWeight = FontWeight.Medium
                                         )
                                         Text(
-                                            "${item.category} · ${item.season}",
+                                            listOfNotNull(
+                                                item.category,
+                                                item.season,
+                                                item.styleTags.takeIf { it.isNotBlank() }
+                                            ).joinToString(" · "),
                                             fontSize = 11.sp,
                                             color = TextSecondary
                                         )

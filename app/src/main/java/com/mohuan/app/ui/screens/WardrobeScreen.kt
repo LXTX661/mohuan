@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.mohuan.app.data.ClothingCategory
 import com.mohuan.app.data.ClothingItem
+import com.mohuan.app.data.Season
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
 
@@ -42,7 +43,10 @@ fun WardrobeScreen(
     val wardrobe by vm.wardrobe.collectAsState()
     val syncMessage by vm.syncMessage.collectAsState()
     val syncing by vm.syncing.collectAsState()
+    val inferredSeason by vm.inferredSeason.collectAsState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    // 选中分类后的季节筛选：默认 = 推断的当前季节（气温+日期+定位），可手动切换；null 表示「全部」
+    var selectedSeason by remember { mutableStateOf<Season?>(null) }
     // 待删除的衣物（点击删除图标时先弹确认框，确认后才真正删除）
     var pendingDelete by remember { mutableStateOf<ClothingItem?>(null) }
     // 单件上传结果用 Toast 提示（短暂浮层，不打断操作）
@@ -162,8 +166,13 @@ fun WardrobeScreen(
             }
         }
 
-        val filtered = if (selectedCategory == null) wardrobe
-        else wardrobe.filter { it.category == selectedCategory }
+        val filtered = wardrobe.filter { item ->
+            val catOk = selectedCategory == null || item.category == selectedCategory
+            // 仅当选中了具体分类时才按季节筛选（「全部」不筛季节，避免混淆）
+            val seasonOk = selectedCategory == null || selectedSeason == null ||
+                Season.matches(item.season, selectedSeason!!)
+            catOk && seasonOk
+        }
 
         if (wardrobe.isEmpty()) {
             // 空衣橱状态
@@ -198,7 +207,10 @@ fun WardrobeScreen(
                         count = wardrobe.size,
                         icon = Icons.Filled.Apps,
                         selected = selectedCategory == null
-                    ) { selectedCategory = null }
+                    ) {
+                        selectedCategory = null
+                        selectedSeason = null
+                    }
 
                     ClothingCategory.entries.forEach { cat ->
                         val count = wardrobe.count { it.category == cat.label }
@@ -207,7 +219,11 @@ fun WardrobeScreen(
                             count = count,
                             icon = categoryIcon(cat),
                             selected = selectedCategory == cat.label
-                        ) { selectedCategory = cat.label }
+                        ) {
+                            selectedCategory = cat.label
+                            // 打开分类时自动定位到「推断的当前季节」（气温+日期+定位）
+                            selectedSeason = inferredSeason
+                        }
                     }
                 }
 
@@ -219,12 +235,51 @@ fun WardrobeScreen(
                         .background(DividerColor)
                 )
 
-                // 右侧衣物网格
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                // 右侧：季节筛选条（选中具体分类时显示）+ 衣物网格
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    // 选中分类后：季节筛选条（自动定位到推断的当前季节，可手动切换）
+                    if (selectedCategory != null) {
+                        val seasons = listOf<Season?>(null, Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            seasons.forEach { s ->
+                                val selected = selectedSeason == s
+                                val label = s?.label ?: "全部"
+                                // 推断的当前季节加个小标记（春·今 等）
+                                val isCurrent = s != null && s == inferredSeason
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(
+                                            if (selected) AccentTerracotta else WarmCard,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { selectedSeason = s }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (isCurrent) "${label.removeSuffix("季")}·今" else label,
+                                        fontSize = 11.sp,
+                                        color = if (selected) androidx.compose.ui.graphics.Color.White else TextSecondary,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (filtered.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                "该分类暂无衣物",
+                                if (selectedCategory != null && selectedSeason != null)
+                                    "该分类下「${selectedSeason!!.label}」暂无衣物"
+                                else "该分类暂无衣物",
                                 color = TextSecondary,
                                 fontSize = 14.sp
                             )

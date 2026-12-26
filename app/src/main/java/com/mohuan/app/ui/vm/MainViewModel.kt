@@ -14,6 +14,7 @@ import com.mohuan.app.data.ClothingRepository
 import com.mohuan.app.data.PhotoStore
 import com.mohuan.app.gap.GapAnalysis
 import com.mohuan.app.gap.GapEngine
+import com.mohuan.app.recommend.Outfit
 import com.mohuan.app.recommend.OutfitEngine
 import com.mohuan.app.recommend.OutfitRecommendation
 import com.mohuan.app.weather.LocationCache
@@ -69,6 +70,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSeason = MutableStateFlow(currentSeasonByDate())
     val currentSeason: StateFlow<Season> = _currentSeason.asStateFlow()
 
+    /**
+     * 推断的「当前季节」：综合 当前气温（优先）+ 当前日期 + 当前定位（含在 WeatherInfo 里）
+     * 用于衣橱里打开分类时自动定位到当前季节。
+     */
+    private val _inferredSeason = MutableStateFlow(currentSeasonByDate())
+    val inferredSeason: StateFlow<Season> = _inferredSeason.asStateFlow()
+
     /** 是否为「今日推荐」模式（按当前实时气温推荐，不锁定季节） */
     private val _isTodayRecommend = MutableStateFlow(true)
     val isTodayRecommend: StateFlow<Boolean> = _isTodayRecommend.asStateFlow()
@@ -76,6 +84,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 「指定一件衣服搭配」的结果（用户选一件衣服，围绕它推荐上装/下装/鞋子） */
     private val _anchorRecommendation = MutableStateFlow<OutfitRecommendation?>(null)
     val anchorRecommendation: StateFlow<OutfitRecommendation?> = _anchorRecommendation.asStateFlow()
+
+    /** 主界面「场景搜索」的结果（用户输入 去哪/干嘛 → 筛选合适搭配） */
+    private val _scenarioRecommendation = MutableStateFlow<OutfitRecommendation?>(null)
+    val scenarioRecommendation: StateFlow<OutfitRecommendation?> = _scenarioRecommendation.asStateFlow()
+
+    /** 当前场景搜索词（空串 = 未搜索） */
+    private val _scenarioQuery = MutableStateFlow("")
+    val scenarioQuery: StateFlow<String> = _scenarioQuery.asStateFlow()
+
+    /** 场景搜索是否加载中 */
+    private val _scenarioLoading = MutableStateFlow(false)
+    val scenarioLoading: StateFlow<Boolean> = _scenarioLoading.asStateFlow()
 
     /** 当前选中的「指定搭配」衣服（用于刷新时重新生成，clearAnchorRecommendation 时清空） */
     private var anchorItem: ClothingItem? = null
@@ -136,7 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 weatherService.getWeatherByLocation(cached.latitude, cached.longitude, cached.cityName)
                     .onSuccess { w ->
-                        _weather.value = w
+                        applyWeather(w)
                         refreshRecommendation()
                     }
             }
@@ -160,7 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     LocationCache.save(getApplication(), geo)
                     val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
                     result.onSuccess { w ->
-                        _weather.value = w
+                        applyWeather(w)
                         refreshRecommendation()
                     }
                 }
@@ -503,7 +523,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 LocationCache.save(getApplication(), geo)
                 val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
                 result.onSuccess { w ->
-                    _weather.value = w
+                    applyWeather(w)
                     refreshRecommendation()
                 }.onFailure {
                     _error.value = "已定位到 ${geo.cityName}，但天气数据获取失败，请检查网络后重试"
@@ -527,7 +547,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val c = cities.first()
                 val result = weatherService.getWeatherByLocation(c.latitude, c.longitude, c.cityName)
                 result.onSuccess { w ->
-                    _weather.value = w
+                    applyWeather(w)
                     refreshRecommendation()
                 }.onFailure {
                     _error.value = "获取天气失败，请检查网络"
@@ -548,7 +568,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _error.value = null
             val result = weatherService.getWeatherByLocation(lat, lng, cityName)
             result.onSuccess { w ->
-                _weather.value = w
+                applyWeather(w)
                 refreshRecommendation()
             }.onFailure {
                 _error.value = "获取天气失败，请检查网络"
@@ -631,7 +651,158 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         anchorItem = null
     }
 
+    /**
+     * 主界面「场景搜索」：用户输入 要去哪/要干嘛 → 从当前候选搭配里筛选合适搭配。
+     * 流程：先用规则引擎拿候选 → AI(视觉) 按场景挑选排序 → 失败则本地关键词兜底。
+     */
+    fun searchByScenario(query: String) {
+        val q = query.trim()
+        _scenarioQuery.value = q
+        if (q.isBlank()) {
+            _scenarioRecommendation.value = null
+            return
+        }
+        // 无天气数据时用默认 18℃ 兜底，保证场景搜索仍可用
+        val w = _weather.value ?: WeatherInfo(
+            cityName = "未知", weatherDesc = "—",
+            temperature = 18.0, feelsLike = 18.0,
+            tempMin = 15.0, tempMax = 22.0, humidity = 50,
+            precipProbability = 0, weatherCode = 0
+        )
+        val all = _wardrobe.value
+
+        // 1. 规则引擎拿候选（不 shuffle，展示能用的整套候选）
+        val base = run {
+            val r = if (_isTodayRecommend.value) outfitEngine.recommendToday(all, w)
+            else outfitEngine.recommend(all, w, _currentSeason.value)
+            r.outfits
+        }
+        if (base.isEmpty()) {
+            _scenarioRecommendation.value = OutfitRecommendation(
+                outfits = emptyList(),
+                tips = listOf("当前没有可选的搭配，可先添加衣物或换个季节看看。"),
+                weatherSummary = ""
+            )
+            return
+        }
+
+        // 2. 本地关键词兜底候选（先立即可用，AI 回来再替换）
+        val localHits = localScenarioMatch(base, q)
+        _scenarioRecommendation.value = OutfitRecommendation(
+            outfits = localHits,
+            tips = buildScenarioTips(q, localHits.size, fromAi = false),
+            weatherSummary = ""
+        )
+
+        // 3. 后台调用 AI（视觉）按场景精选排序
+        _scenarioLoading.value = true
+        val targetSeason = if (_isTodayRecommend.value) null else _currentSeason.value
+        viewModelScope.launch {
+            try {
+                val aiHits = outfitAi.filterByScenario(all, w, base, q, targetSeason)
+                if (aiHits.isNotEmpty()) {
+                    _scenarioRecommendation.value = OutfitRecommendation(
+                        outfits = aiHits,
+                        tips = buildScenarioTips(q, aiHits.size, fromAi = true),
+                        weatherSummary = ""
+                    )
+                }
+            } finally {
+                _scenarioLoading.value = false
+            }
+        }
+    }
+
+    /** 清除场景搜索结果（清空搜索框时调用） */
+    fun clearScenarioSearch() {
+        _scenarioQuery.value = ""
+        _scenarioRecommendation.value = null
+        _scenarioLoading.value = false
+    }
+
+    /**
+     * 本地关键词兜底：把场景词拆成关键词，匹配搭配的 scenes/style/reason/name/tags。
+     * 常见的场景词映射表让匹配更准。
+     */
+    private fun localScenarioMatch(outfits: List<Outfit>, query: String): List<Outfit> {
+        val q = query.trim()
+        // 场景近义词表：输入词 → 可能出现在搭配里的场景/风格关键词
+        val synonyms = mapOf(
+            "上班" to listOf("通勤", "上班", "职场", "商务", "办公", "会议"),
+            "通勤" to listOf("通勤", "上班", "职场", "商务", "办公"),
+            "约会" to listOf("约会", "浪漫", "优雅", "甜美", "咖啡", "电影院"),
+            "面试" to listOf("面试", "商务", "正装", "正式", "职场"),
+            "运动" to listOf("运动", "健身", "跑步", "活力", "户外", "休闲"),
+            "健身" to listOf("运动", "健身", "跑步", "活力", "休闲"),
+            "逛街" to listOf("逛街", "购物", "休闲", "日常", "街头"),
+            "旅行" to listOf("旅行", "出游", "度假", "户外", "海边", "出行"),
+            "旅游" to listOf("旅行", "出游", "度假", "户外", "海边"),
+            "海边" to listOf("海边", "海滩", "度假", "清凉", "夏"),
+            "海滩" to listOf("海边", "海滩", "度假", "清凉", "夏"),
+            "聚会" to listOf("聚会", "朋友", "派对", "休闲", "时尚", "潮流"),
+            "派对" to listOf("聚会", "派对", "街头", "潮流", "时尚"),
+            "校园" to listOf("校园", "学院", "学生", "日常"),
+            "婚礼" to listOf("婚礼", "正式", "优雅", "礼服"),
+            "电影" to listOf("电影院", "休闲", "约会", "日常"),
+            "购物" to listOf("购物", "逛街", "休闲", "日常"),
+            "户外" to listOf("户外", "运动", "休闲", "旅行"),
+        )
+        val terms = mutableListOf(q)
+        synonyms[q]?.let { terms.addAll(it) }
+        // 也按单字/子串匹配
+        return outfits.filter { o ->
+            val hay = buildString {
+                append(o.name).append(' ')
+                append(o.reason).append(' ')
+                append(o.style).append(' ')
+                o.scenes.forEach { append(it).append(' ') }
+                o.tags.forEach { append(it).append(' ') }
+            }
+            terms.any { t -> t.isNotBlank() && hay.contains(t, ignoreCase = true) }
+        }
+    }
+
+    private fun buildScenarioTips(query: String, count: Int, fromAi: Boolean): List<String> {
+        return if (count > 0) listOf(
+            "按「$query」为你找到 $count 套合适搭配" + if (fromAi) "（AI 场景精选）" else ""
+        ) else listOf("没找到适合「$query」的搭配，换个说法试试，或直接看下面的推荐。")
+    }
+
     fun clearError() { _error.value = null }
+
+    /** 设置天气并同步更新「推断当前季节」（气温优先，缺失时用日期） */
+    private fun applyWeather(w: WeatherInfo) {
+        _weather.value = w
+        _inferredSeason.value = computeInferredSeason(w)
+    }
+
+    /**
+     * 推断当前季节：综合「实时气温（来自当前定位的天气）+ 当前日期」。
+     * 规则：
+     *  - 极值气温直接定季：≥28℃ → 夏；≤5℃ → 冬（气温比日期更准，跨地域如南方/北方也适用）
+     *  - 温和区间（5~28℃）：结合日期判断春秋，气温偏暖更偏春、偏凉更偏秋
+     *  - 无有效气温数据时退回按日期
+     */
+    private fun computeInferredSeason(w: WeatherInfo?): Season {
+        if (w == null) return currentSeasonByDate()
+        val t = w.temperature
+        // 有效气温判定：全为 0 视为没取到数据
+        if (t == 0.0 && w.feelsLike == 0.0 && w.tempMax == 0.0) return currentSeasonByDate()
+        return when {
+            t >= 28.0 -> Season.SUMMER
+            t <= 5.0 -> Season.WINTER
+            else -> {
+                // 温和区间：用日期判断春/秋/冬/夏，并用气温微调
+                when (val byDate = currentSeasonByDate()) {
+                    Season.SPRING -> if (t >= 24.0) Season.SPRING else Season.SPRING
+                    Season.SUMMER -> if (t <= 18.0) Season.SPRING else Season.SUMMER
+                    Season.AUTUMN -> Season.AUTUMN
+                    Season.WINTER -> if (t >= 20.0) Season.AUTUMN else Season.WINTER
+                    else -> byDate
+                }
+            }
+        }
+    }
 
     private fun currentSeasonByDate(): Season {
         val month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1

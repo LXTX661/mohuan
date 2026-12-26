@@ -792,4 +792,17 @@ interface OutfitAi {
         candidates: List<Outfit>,
         season: Season? = null
     ): List<Outfit>
+
+    /**
+     * 「场景搜索」：按用户输入的场景（如「去上班」「约会」「去海边」）从候选搭配里
+     * 筛选出合适的搭配并排序、写理由。返回适合该场景的搭配列表（可能为空）。
+     * 默认实现：不做过滤（返回空，由调用方走本地关键词兜底）。
+     */
+    suspend fun filterByScenario(
+        wardrobe: List<ClothingItem>,
+        weather: WeatherInfo,
+        candidates: List<Outfit>,
+        scenario: String,
+        season: Season? = null
+    ): List<Outfit> = emptyList()
 }
