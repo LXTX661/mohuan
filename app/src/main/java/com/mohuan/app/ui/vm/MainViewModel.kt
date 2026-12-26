@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mohuan.app.MohuanApp
+import com.mohuan.app.ai.HunyuanOutfitAi
 import com.mohuan.app.cloud.CloudSync
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
@@ -34,6 +35,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val outfitEngine = OutfitEngine()
     private val gapEngine = GapEngine()
     val cloud = CloudSync(application)
+
+    /** AI 搭配增强器（腾讯云混元）。失败时自动回退纯规则结果 */
+    private val outfitAi = HunyuanOutfitAi()
 
     private val _wardrobe = MutableStateFlow<List<ClothingItem>>(emptyList())
     val wardrobe: StateFlow<List<ClothingItem>> = _wardrobe.asStateFlow()
@@ -441,10 +445,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshRecommendation() {
         val w = _weather.value ?: return
-        _recommendation.value = if (_isTodayRecommend.value) {
+        // 1. 先用本地规则引擎同步生成推荐（秒开，不阻塞）
+        val ruleResult = if (_isTodayRecommend.value) {
             outfitEngine.recommendToday(_wardrobe.value, w)
         } else {
             outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+        }
+        _recommendation.value = ruleResult
+
+        // 2. 后台调用混元 AI 增强：成功后替换为 AI 优化过的结果，失败保持规则结果
+        if (ruleResult.outfits.isNotEmpty()) {
+            viewModelScope.launch {
+                val enhanced = outfitAi.enhance(_wardrobe.value, w, ruleResult.outfits)
+                if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
+                    _recommendation.value = ruleResult.copy(outfits = enhanced)
+                }
+            }
         }
     }
 
