@@ -231,12 +231,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return ImageGenResult(images, imageGen.lastError)
     }
 
+    /**
+     * 保存编辑后的衣物。
+     * 已上传云端（cloudId>0）的衣物被编辑后，不再自动上传，而是标记 dirty=true
+     * （衣橱里显示「已修改」标识），由用户点「上传」单独同步；上传成功后 dirty 清掉。
+     */
     fun updateItem(item: ClothingItem, withPhoto: Boolean = false) {
         viewModelScope.launch {
-            repo.update(item)
-            // 已登录且已同步到云端时，同步更新云端记录（保持云端与本地一致，不丢数据）
-            if (cloud.isLoggedIn && item.cloudId > 0) {
-                cloud.pushUpdateItem(item, withPhoto = withPhoto)
+            // 已上传云端的衣物：修改后打「待上传」标识，等待用户单独上传
+            val toSave = if (item.cloudId > 0 && cloud.isLoggedIn) item.copy(dirty = true) else item
+            repo.update(toSave)
+            // 未上传云端的衣物：不需要 dirty 标记（本身就是「未上传」状态）
+        }
+    }
+
+    /**
+     * 单件上传：把一件衣物单独上传到云端（不影响其他衣物）。
+     * - 未上传（cloudId <= 0）：上传照片 + 新增云端记录，回写 cloudId
+     * - 已上传且被修改（dirty）：更新云端记录（含照片），清掉 dirty
+     * @return 成功与否（通过回调返回，便于 UI 提示）
+     */
+    fun pushSingleItem(item: ClothingItem, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            if (!cloud.isLoggedIn) {
+                onDone(false, "请先登录云同步")
+                return@launch
+            }
+            try {
+                if (item.cloudId <= 0) {
+                    // 第一次上传：新增
+                    val cloudId = cloud.pushNewItem(item)
+                    if (cloudId != null && cloudId > 0) {
+                        repo.update(item.copy(cloudId = cloudId, dirty = false))
+                        onDone(true, "已上传到云端")
+                    } else {
+                        onDone(false, "上传失败，请检查网络后重试")
+                    }
+                } else {
+                    // 已上传过：更新内容（含照片）
+                    val ok = cloud.pushUpdateItem(item, withPhoto = true)
+                    if (ok) {
+                        repo.update(item.copy(dirty = false))
+                        onDone(true, "修改已上传到云端")
+                    } else {
+                        onDone(false, "上传失败，请检查网络后重试")
+                    }
+                }
+            } catch (e: Exception) {
+                onDone(false, "上传失败：${e.message ?: "未知错误"}")
             }
         }
     }
@@ -290,9 +332,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 手动同步：本地 → 云端。
-     * - 本地「尚未上传云端」（cloudId <= 0）的衣物：上传照片 + 新增记录，回写 cloudId
-     * - 本地「已同步」（cloudId > 0）的衣物：补传照片并回写 photo_url（修复历史版本照片上传失败的脏数据）
+     * 手动同步：本地 → 云端（批量一键上传）。
+     * 只上传「尚未上传云端」（cloudId <= 0）和「已修改待上传」（dirty）的衣物，
+     * 不再对无修改的已同步衣物重复上传（修复「一上传就全部重传一遍」的问题）。
      */
     fun pushLocalToCloud() {
         viewModelScope.launch {
@@ -303,35 +345,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _syncing.value = true
             try {
                 val local = repo.getAll()
-                val pending = local.filter { it.cloudId <= 0 }
-                val synced = local.filter { it.cloudId > 0 }
-                val total = pending.size + synced.size
+                // 只处理需要上传的：未上传的 + 修改过待上传的
+                val pending = local.filter { it.cloudId <= 0 || it.dirty }
                 if (local.isEmpty()) {
                     _syncMessage.value = "本地暂无衣物，无需同步"
+                    return@launch
+                }
+                if (pending.isEmpty()) {
+                    _syncMessage.value = "所有衣物都已是最新，无需上传"
                     return@launch
                 }
                 var okCount = 0
                 var failCount = 0
                 var done = 0
-                // 1. 上传尚未同步的衣物（照片 + 记录）
                 for (item in pending) {
                     done++
-                    _syncMessage.value = "正在上传 ${item.category}…（${done}/${total}）"
-                    val cloudId = cloud.pushNewItem(item)
+                    _syncMessage.value = "正在上传 ${item.category}…（${done}/${pending.size}）"
+                    val cloudId = if (item.cloudId <= 0) {
+                        cloud.pushNewItem(item)
+                    } else {
+                        // 已上传且被修改：更新云端 + 回写状态（CloudItem 更新返回 Boolean，复用 cloudId 保持非空）
+                        val ok = cloud.pushUpdateItem(item, withPhoto = true)
+                        if (ok) item.cloudId else null
+                    }
                     if (cloudId != null && cloudId > 0) {
-                        repo.update(item.copy(cloudId = cloudId))
+                        repo.update(item.copy(cloudId = cloudId, dirty = false))
                         okCount++
                     } else {
                         failCount++
                     }
-                }
-                // 2. 补传已同步衣物的照片（修复历史照片丢失）
-                for (item in synced) {
-                    done++
-                    if (item.photoPath.isBlank()) continue
-                    _syncMessage.value = "正在补传照片 ${item.category}…（${done}/${total}）"
-                    val ok = cloud.pushUpdateItem(item, withPhoto = true)
-                    if (ok) okCount++ else failCount++
                 }
                 _syncMessage.value = if (failCount == 0)
                     "上传完成：成功 $okCount 件"

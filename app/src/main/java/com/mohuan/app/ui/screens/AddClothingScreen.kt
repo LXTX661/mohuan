@@ -513,6 +513,32 @@ fun ImagePickerDialog(
     onPick: (String?) -> Unit,
     onRefresh: (() -> Unit)? = null
 ) {
+    // 点缩略图先打开大图预览（可放大缩小），在预览里点「采用这张」才真正选用
+    var previewPath by remember { mutableStateOf<String?>(null) }
+    var previewLabel by remember { mutableStateOf("") }
+
+    // 大图预览层：盖在选图弹窗之上
+    previewPath?.let { p ->
+        FullScreenImageViewer(
+            path = p,
+            onDismiss = { previewPath = null },
+            footer = {
+                Button(
+                    onClick = {
+                        previewPath = null
+                        onPick(p)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("采用这张（${previewLabel}）", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = { onPick(null) },
         title = {
@@ -530,7 +556,7 @@ fun ImagePickerDialog(
         },
         text = {
             Column {
-                Text("点击任意一张图片采用它（第一张为你的原图）", fontSize = 12.sp, color = TextSecondary)
+                Text("点图片看大图预览（可放大缩小），预览里点「采用这张」才选用", fontSize = 12.sp, color = TextSecondary)
                 Spacer(Modifier.height(12.dp))
 
                 // 横向滑动：原图 + 生成图
@@ -540,12 +566,18 @@ fun ImagePickerDialog(
                     // 原图
                     originalPath?.let { path ->
                         item(key = "original") {
-                            PickableImage(path, label = "原图", onClick = { onPick(path) })
+                            PickableImage(path, label = "原图", onClick = {
+                                previewPath = path
+                                previewLabel = "原图"
+                            })
                         }
                     }
                     // 生成图
                     items(generatedPaths.size, key = { "gen_$it" }) { i ->
-                        PickableImage(generatedPaths[i], label = "AI ${i + 1}", onClick = { onPick(generatedPaths[i]) })
+                        PickableImage(generatedPaths[i], label = "AI ${i + 1}", onClick = {
+                            previewPath = generatedPaths[i]
+                            previewLabel = "AI ${i + 1}"
+                        })
                     }
                 }
             }
@@ -560,7 +592,7 @@ fun ImagePickerDialog(
     )
 }
 
-/** 选图弹窗里的单张可点选图片卡片 */
+/** 选图弹窗里的单张可点选图片卡片（点击看大图预览） */
 @Composable
 private fun PickableImage(path: String, label: String, onClick: () -> Unit) {
     Column(

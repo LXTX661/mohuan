@@ -258,16 +258,36 @@ private fun EditClothingScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 照片预览（小图）+ AI 美化换图
-            AsyncImage(
-                model = currentPhoto,
-                contentDescription = "衣物照片",
-                contentScale = ContentScale.Crop,
+            // 照片预览（小图）+ AI 美化换图；点照片可打开全屏大图并缩放
+            var showFullPhoto by remember { mutableStateOf(false) }
+            if (showFullPhoto) {
+                FullScreenImageViewer(path = currentPhoto, onDismiss = { showFullPhoto = false })
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .background(WarmBeige, RoundedCornerShape(16.dp))
-            )
+                    .clickable { showFullPhoto = true }
+            ) {
+                AsyncImage(
+                    model = currentPhoto,
+                    contentDescription = "衣物照片（点击查看大图）",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(WarmBeige, RoundedCornerShape(16.dp))
+                )
+                // 右下角「放大查看」提示角标
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("点图看大图", color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
+                }
+            }
             OutlinedButton(
                 onClick = {
                     scope.launch {

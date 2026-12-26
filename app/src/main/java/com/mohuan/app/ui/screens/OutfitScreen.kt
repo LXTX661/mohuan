@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -577,8 +578,14 @@ private fun AnchorPickerDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OutfitCard(outfit: Outfit) {
+    // 点击缩略图 → 全屏大图查看（可双指缩放）
+    var viewerPath by remember { mutableStateOf<String?>(null) }
+    viewerPath?.let { p ->
+        FullScreenImageViewer(path = p, onDismiss = { viewerPath = null })
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -627,7 +634,7 @@ private fun OutfitCard(outfit: Outfit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     outfit.items.take(4).forEach { item ->
-                        ClothingThumb(item, Modifier.weight(1f))
+                        ClothingThumb(item, Modifier.weight(1f), onClick = { viewerPath = item.photoPath })
                     }
                 }
             }
@@ -646,13 +653,53 @@ private fun OutfitCard(outfit: Outfit) {
                     }
                 }
             }
+
+            // 风格 + 适用场景（AI 输出）
+            if (outfit.style.isNotBlank() || outfit.scenes.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                if (outfit.style.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("风格", fontSize = 12.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(AccentTerracotta.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(outfit.style, fontSize = 12.sp, color = AccentTerracotta, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (outfit.scenes.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    // 场景可能较多，用自动换行布局
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("场景", fontSize = 12.sp, color = TextSecondary, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterVertically))
+                        outfit.scenes.forEach { scene ->
+                            Box(
+                                modifier = Modifier
+                                    .background(AccentOrange.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(scene, fontSize = 11.sp, color = TextPrimary)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-fun ClothingThumb(item: ClothingItem, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+fun ClothingThumb(item: ClothingItem, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Column(
+        modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         AsyncImage(
             model = item.photoPath,
             contentDescription = item.category,

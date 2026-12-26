@@ -87,6 +87,41 @@ class HunyuanClient {
         return post(messages)
     }
 
+    /**
+     * 发起一次「文本 + 多张图片」多模态对话。
+     * @param images 列表元素为 (base64纯编码, mimeType)，顺序即图片在消息中的顺序（图1、图2…）
+     */
+    suspend fun chatWithImages(
+        system: String,
+        userText: String,
+        images: List<Pair<String, String>>
+    ): String? {
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", system)
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", JSONArray().apply {
+                    images.forEach { (b64, mime) ->
+                        put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().apply {
+                                put("url", "data:$mime;base64,$b64")
+                            })
+                        })
+                    }
+                    put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", userText)
+                    })
+                })
+            })
+        }
+        return post(messages)
+    }
+
     /** 发送请求并解析文本内容 */
     private suspend fun post(messages: JSONArray): String? = withContext(Dispatchers.IO) {
         if (!HunyuanConfig.ENABLED) return@withContext null

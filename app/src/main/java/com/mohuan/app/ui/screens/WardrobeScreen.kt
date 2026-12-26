@@ -45,6 +45,8 @@ fun WardrobeScreen(
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     // 待删除的衣物（点击删除图标时先弹确认框，确认后才真正删除）
     var pendingDelete by remember { mutableStateOf<ClothingItem?>(null) }
+    // 单件上传结果用 Toast 提示（短暂浮层，不打断操作）
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     Column(
         modifier = Modifier
@@ -107,6 +109,8 @@ fun WardrobeScreen(
 
         // 登录状态 + 手动同步按钮
         if (isLoggedIn) {
+            // 待上传数量：未上传(cloudId<=0) + 已修改待传(dirty) 的件数
+            val pendingCount = wardrobe.count { it.cloudId <= 0 || it.dirty }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -116,7 +120,7 @@ fun WardrobeScreen(
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AccentSage, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        syncMessage ?: "已登录，可手动同步",
+                        syncMessage ?: if (pendingCount > 0) "已登录，有 $pendingCount 件待上传（可单件点☁上传）" else "已登录，所有衣物已是最新",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
@@ -126,7 +130,7 @@ fun WardrobeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { vm.pushLocalToCloud() },
-                        enabled = !syncing,
+                        enabled = !syncing && pendingCount > 0,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentSage),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).height(42.dp)
@@ -136,7 +140,7 @@ fun WardrobeScreen(
                         } else {
                             Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("本地 → 云端", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(if (pendingCount > 0) "上传待传($pendingCount)" else "已全部上传", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     Button(
@@ -237,7 +241,12 @@ fun WardrobeScreen(
                                 WardrobeItemCard(
                                     item,
                                     onClick = { onItemClick(item) },
-                                    onDelete = { pendingDelete = item }
+                                    onDelete = { pendingDelete = item },
+                                    onUpload = {
+                                        vm.pushSingleItem(item) { _, msg ->
+                                            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -330,7 +339,12 @@ private fun CategorySideItem(
 }
 
 @Composable
-private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun WardrobeItemCard(
+    item: ClothingItem,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onUpload: (() -> Unit)? = null
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = WarmCard),
         shape = RoundedCornerShape(14.dp),
@@ -350,28 +364,45 @@ private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: 
                     contentDescription = item.category,
                     modifier = Modifier.fillMaxSize()
                 )
-                // 云端同步状态小标识
+                // 云端同步状态小标识：已上传=云(绿)；未上传=未(黑)；已上传但修改未上传=待传(橙)
                 val synced = item.cloudId > 0
+                val pendingUpload = synced && item.dirty
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
                         .background(
-                            if (synced) AccentSage.copy(alpha = 0.92f) else androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f),
+                            when {
+                                pendingUpload -> AccentOrange.copy(alpha = 0.92f)
+                                synced -> AccentSage.copy(alpha = 0.92f)
+                                else -> androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)
+                            },
                             RoundedCornerShape(10.dp)
                         )
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        if (synced) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
-                        contentDescription = if (synced) "已上传云端" else "未上传云端",
+                        when {
+                            pendingUpload -> Icons.Filled.Sync
+                            synced -> Icons.Filled.CloudDone
+                            else -> Icons.Filled.CloudOff
+                        },
+                        contentDescription = when {
+                            pendingUpload -> "已修改，待上传云端"
+                            synced -> "已上传云端"
+                            else -> "未上传云端"
+                        },
                         tint = androidx.compose.ui.graphics.Color.White,
                         modifier = Modifier.size(12.dp)
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
-                        if (synced) "云" else "未",
+                        when {
+                            pendingUpload -> "待传"
+                            synced -> "云"
+                            else -> "未"
+                        },
                         color = androidx.compose.ui.graphics.Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -393,6 +424,17 @@ private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: 
                         maxLines = 1
                     )
                     Text("${item.season} · ${item.color}", style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
+                }
+                // 单件上传按钮：未上传 或 已修改待上传 时显示
+                if (onUpload != null && (item.cloudId <= 0 || item.dirty)) {
+                    IconButton(onClick = onUpload, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Filled.CloudUpload,
+                            contentDescription = if (item.cloudId <= 0) "上传这件到云端" else "上传修改到云端",
+                            tint = AccentSage,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Filled.Delete, contentDescription = "删除", tint = TextSecondary, modifier = Modifier.size(16.dp))

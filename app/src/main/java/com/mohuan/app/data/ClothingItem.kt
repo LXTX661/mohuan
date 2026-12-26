@@ -35,5 +35,7 @@ data class ClothingItem(
     /** 添加时间戳 */
     val createdAt: Long = System.currentTimeMillis(),
     /** 云端记录 id（0 表示尚未同步到云端） */
-    val cloudId: Long = 0
+    val cloudId: Long = 0,
+    /** 本地已修改、尚未同步到云端（已上传的衣物被编辑后置 true，单独/批量上传成功后置 false） */
+    val dirty: Boolean = false
 )
