@@ -24,6 +24,7 @@ class CloudWardrobe(private val client: CloudClient) {
         val styleTags: String,
         val note: String,
         val photoUrl: String,
+        val subtype: String = "",
         val createdAt: Long = 0
     )
 
@@ -113,6 +114,7 @@ class CloudWardrobe(private val client: CloudClient) {
                     styleTags = o.optString("style_tags", ""),
                     note = o.optString("note", ""),
                     photoUrl = o.optString("photo_url", ""),
+                    subtype = o.optString("subtype", ""),
                     createdAt = o.optLong("created_at", 0)
                 )
             )
@@ -137,6 +139,7 @@ class CloudWardrobe(private val client: CloudClient) {
             put("style_tags", item.styleTags)
             put("note", item.note)
             put("photo_url", item.photoUrl)
+            put("subtype", item.subtype)
         }
         val resp = client.postWithHeaders(
             CloudConfig.DB_PATH + "/clothing_items?select=*",
@@ -174,6 +177,7 @@ class CloudWardrobe(private val client: CloudClient) {
             put("is_waterproof", item.isWaterproof)
             put("style_tags", item.styleTags)
             put("note", item.note)
+            put("subtype", item.subtype)
             if (item.photoUrl.isNotBlank()) put("photo_url", item.photoUrl)
         }
         val resp = client.patch(CloudConfig.DB_PATH + "/clothing_items?id=eq.$id", body)

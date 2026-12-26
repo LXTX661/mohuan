@@ -83,7 +83,7 @@ fun OutfitScreen(
         }
 
         item {
-            SeasonSelector(season) { vm.setSeason(it) }
+            SeasonSelector(season, isToday = vm.isTodayRecommend.collectAsState().value) { vm.selectSeasonOrToday(it) }
         }
 
         if (recommendation != null && recommendation!!.outfits.isNotEmpty()) {
@@ -233,7 +233,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun SeasonSelector(current: Season, onSelect: (Season) -> Unit) {
+private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season) -> Unit) {
     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
         Text(
             "选择季节",
@@ -247,29 +247,64 @@ private fun SeasonSelector(current: Season, onSelect: (Season) -> Unit) {
             shape = RoundedCornerShape(16.dp),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                Season.entries.forEach { s ->
-                    val selected = s == current
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (selected) AccentTerracotta else Color.Transparent,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { onSelect(s) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            s.label,
-                            color = if (selected) Color.White else TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            Column {
+                // 今日推荐：按当前实时气温，把所有能搭的都搭配出来
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isToday) AccentOrange else AccentOrange.copy(alpha = 0.12f),
+                            RoundedCornerShape(10.dp)
                         )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .clickable { onSelect(Season.ALL_SEASON) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.WbSunny,
+                            contentDescription = null,
+                            tint = if (isToday) Color.White else AccentOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "今日推荐 · 按当前气温",
+                            color = if (isToday) Color.White else AccentOrange,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    // 只展示具体四季，「四季通用」由上方「今日推荐」承载
+                    Season.entries.filter { it != Season.ALL_SEASON }.forEach { s ->
+                        val selected = !isToday && s == current
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (selected) AccentTerracotta else Color.Transparent,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelect(s) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                s.label,
+                                color = if (selected) Color.White else TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     }
                 }
             }
@@ -300,7 +335,22 @@ private fun OutfitCard(outfit: Outfit) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(outfit.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
-                    Text(outfit.reason, fontSize = 12.sp, color = TextSecondary, maxLines = 1)
+                    Text(outfit.reason, fontSize = 12.sp, color = TextSecondary, maxLines = 2)
+                }
+                if (outfit.score > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(AccentSage.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "协调 ${outfit.score}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentSage
+                        )
+                    }
                 }
             }
 

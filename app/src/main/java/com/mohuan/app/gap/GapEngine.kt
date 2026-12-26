@@ -35,8 +35,7 @@ class GapEngine {
 
         // 按当前季节检查应季衣物
         val seasonClothing = wardrobe.filter {
-            val s = Season.fromLabel(it.season) ?: Season.ALL_SEASON
-            s == currentSeason || s == Season.ALL_SEASON
+            Season.matches(it.season, currentSeason)
         }
         if (seasonClothing.isEmpty() && total > 0) {
             suggestions.add(

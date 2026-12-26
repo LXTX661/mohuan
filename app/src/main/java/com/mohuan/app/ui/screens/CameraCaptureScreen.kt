@@ -102,7 +102,8 @@ private fun CameraXPreview(onPhotoTaken: (String) -> Unit) {
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             PreviewView(ctx).apply {
-                scaleType = PreviewView.ScaleType.FILL_CENTER
+                // FIT_CENTER：取景画面完整显示（不裁剪放大），保证取景与最终成片大小/构图一致
+                scaleType = PreviewView.ScaleType.FIT_CENTER
             }.also { previewView = it }
         }
     )

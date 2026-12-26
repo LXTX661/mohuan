@@ -112,7 +112,8 @@ class CloudSync(context: Context) {
             isWaterproof = item.isWaterproof,
             styleTags = item.styleTags,
             note = item.note,
-            photoUrl = photoUrl
+            photoUrl = photoUrl,
+            subtype = item.subtype
         )
         return wardrobe.insert(cloudItem)
     }
@@ -135,7 +136,8 @@ class CloudSync(context: Context) {
             isWaterproof = item.isWaterproof,
             styleTags = item.styleTags,
             note = item.note,
-            photoUrl = photoUrl
+            photoUrl = photoUrl,
+            subtype = item.subtype
         )
         return wardrobe.update(item.cloudId, cloudItem)
     }

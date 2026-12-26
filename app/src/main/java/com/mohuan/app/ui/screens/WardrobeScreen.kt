@@ -363,7 +363,13 @@ private fun WardrobeItemCard(item: ClothingItem, onClick: () -> Unit, onDelete: 
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(item.category, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(
+                        if (item.subtype.isNotBlank() && item.subtype != "未细分") "${item.subtype} · ${item.category}" else item.category,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1
+                    )
                     Text("${item.season} · ${item.color}", style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {

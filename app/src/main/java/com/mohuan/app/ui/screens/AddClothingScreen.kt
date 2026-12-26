@@ -35,7 +35,8 @@ fun AddClothingScreen(
 
     var photoPath by remember { mutableStateOf<String?>(null) }
     var category by remember { mutableStateOf(ClothingCategory.TOP.label) }
-    var season by remember { mutableStateOf(Season.ALL_SEASON.label) }
+    var selectedSeasons by remember { mutableStateOf(setOf(Season.ALL_SEASON.label)) }
+    var subtype by remember { mutableStateOf("") }
     var color by remember { mutableStateOf(ClothingColor.UNKNOWN.label) }
     var thickness by remember { mutableStateOf("适中") }
     var isWarm by remember { mutableStateOf(false) }
@@ -144,7 +145,28 @@ fun AddClothingScreen(
 
             // 分类标签
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) { category = it }
-            LabeledChips("季节", Season.entries.map { it.label }, season, 3) { season = it }
+
+            // 细分类型（随类别联动）
+            MultiLabeledChips(
+                "细分类型",
+                ClothingSubtype.byCategoryLabel(category).map { it.label },
+                if (subtype.isBlank()) emptySet() else setOf(subtype),
+                4,
+                singleSelect = true
+            ) { selected ->
+                subtype = selected.firstOrNull() ?: ""
+            }
+
+            // 季节（多选）
+            MultiLabeledChips(
+                "季节（可多选）",
+                Season.entries.map { it.label },
+                selectedSeasons,
+                3
+            ) { selected ->
+                selectedSeasons = selected
+            }
+
             LabeledChips("颜色", ClothingColor.entries.map { it.label }, color, 4) { color = it }
             LabeledChips("厚度", listOf("薄", "适中", "厚", "加厚"), thickness, 4) { thickness = it }
 
@@ -176,11 +198,14 @@ fun AddClothingScreen(
             Button(
                 onClick = {
                     val path = photoPath ?: return@Button
+                    // 季节多选：为空或仅"四季通用"时归一化为"四季通用"，否则按选中顺序拼接
+                    val seasonStr = buildSeasonString(selectedSeasons)
                     vm.addItem(
                         ClothingItem(
                             photoPath = path,
                             category = category,
-                            season = season,
+                            season = seasonStr,
+                            subtype = subtype,
                             color = color,
                             thickness = thickness,
                             isWarm = isWarm,
@@ -292,4 +317,69 @@ private fun LabeledChips(
             Spacer(Modifier.height(6.dp))
         }
     }
+}
+
+/**
+ * 多选标签组件：可勾选多个（如季节多选），或单选（singleSelect=true）。
+ */
+@Composable
+private fun MultiLabeledChips(
+    label: String,
+    options: List<String>,
+    selected: Set<String>,
+    chunk: Int,
+    singleSelect: Boolean = false,
+    onSelect: (Set<String>) -> Unit
+) {
+    Column {
+        Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        options.chunked(chunk).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { opt ->
+                    val isSelected = opt in selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(
+                                if (isSelected) AccentTerracotta else WarmCard,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                val next = if (singleSelect) {
+                                    if (isSelected) emptySet() else setOf(opt)
+                                } else {
+                                    if (isSelected) selected - opt else selected + opt
+                                }
+                                onSelect(next)
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            opt,
+                            color = if (isSelected) androidx.compose.ui.graphics.Color.White else TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+                repeat(chunk - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+/**
+ * 把季节多选集合归一化为存储字符串：
+ * - 空 / 只含「四季通用」→ "四季通用"
+ * - 含「四季通用」且有其它季节 → 去掉「四季通用」只保留具体季节（四季通用等价于全部）
+ * - 否则按固定顺序（春夏秋冬）拼接
+ */
+private fun buildSeasonString(selected: Set<String>): String {
+    val order = listOf(Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER)
+    val concrete = order.map { it.label }.filter { it in selected }
+    if (concrete.isEmpty()) return Season.ALL_SEASON.label
+    return concrete.joinToString(",")
 }

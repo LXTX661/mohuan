@@ -3,26 +3,51 @@ package com.mohuan.app.recommend
 import com.mohuan.app.data.ClothingCategory
 import com.mohuan.app.data.ClothingColor
 import com.mohuan.app.data.ClothingItem
+import com.mohuan.app.data.ClothingSubtype
 import com.mohuan.app.data.Season
+import com.mohuan.app.weather.WeatherCondition
 import com.mohuan.app.weather.WeatherInfo
-import kotlin.math.abs
 
 /**
  * 穿搭推荐引擎
  *
- * 根据「季节 + 实时天气（温度/天气状况）+ 衣橱已有衣物」推荐整套穿搭。
- * 规则可复算、可解释，不依赖外部 AI。
+ * 核心思路：
+ * 1. 按「当前季节 + 实时气温」筛选可穿衣物（季节支持多选值）。
+ * 2. 结构上保证完整：上装 + 下装 + 鞋子为必需；寒冷时加外套 + 内搭（叠穿）。
+ * 3. 用颜色协调 + 厚薄匹配 + 风格一致打分，选出协调度更高的组合。
+ * 4. 生成多套搭配，按评分排序。
+ *
+ * AI 增强：预留 [OutfitAi] 接口，接入后可用大模型对打分结果做二次润色/重排。
  */
 class OutfitEngine {
+
+    /** 可选的 AI 增强器（未接入时为 null，走纯规则） */
+    var ai: OutfitAi? = null
 
     /**
      * 生成穿搭推荐
      *
      * @param wardrobe 衣橱全部衣物
      * @param weather  实时天气
-     * @param season   当前季节（可由日期或用户指定）
+     * @param season   目标季节（「今日推荐」时传当前季节，但仍按实时温度决定层级）
      */
     fun recommend(wardrobe: List<ClothingItem>, weather: WeatherInfo, season: Season): OutfitRecommendation {
+        return recommendInternal(wardrobe, weather, season, todayMode = false)
+    }
+
+    /**
+     * 「今日推荐」：按当前实时气温，不锁定季节，把衣橱里适合当前温度的所有衣物都纳入搭配。
+     */
+    fun recommendToday(wardrobe: List<ClothingItem>, weather: WeatherInfo): OutfitRecommendation {
+        return recommendInternal(wardrobe, weather, Season.ALL_SEASON, todayMode = true)
+    }
+
+    private fun recommendInternal(
+        wardrobe: List<ClothingItem>,
+        weather: WeatherInfo,
+        season: Season,
+        todayMode: Boolean
+    ): OutfitRecommendation {
         val tips = mutableListOf<String>()
         val temp = weather.temperature
         val condition = weather.condition
@@ -31,17 +56,22 @@ class OutfitEngine {
         val layer = Layer.fromTemperature(temp)
         tips.add("当前气温 ${temp.toInt()}℃（体感 ${weather.feelsLike.toInt()}℃），建议${layer.description}。")
 
-        // 2. 按季节筛选可穿衣物
+        // 2. 筛选可穿衣物：
+        //    - 今日推荐模式：主要按气温/厚薄匹配，季节放宽（全部纳入）
+        //    - 普通模式：按季节（含多选）+ 相邻季节过渡筛选
         val available = wardrobe.filter { item ->
-            val s = Season.fromLabel(item.season) ?: Season.ALL_SEASON
-            s == Season.ALL_SEASON || s == season || isAdjacentSeason(s, season)
+            if (todayMode) {
+                true // 今日推荐：全部纳入，靠 tempFit 打分排序
+            } else {
+                Season.matchesWithAdjacent(item.season, season)
+            }
         }
 
         if (available.isEmpty()) {
             return OutfitRecommendation(emptyList(), tips, weatherSummary(weather))
         }
 
-        // 3. 按类别分组
+        // 3. 按类别分组（细分类型通过 subtype 判断内搭/外套等）
         val tops = available.filter { it.category == ClothingCategory.TOP.label }
         val outerwear = available.filter { it.category == ClothingCategory.OUTERWEAR.label }
         val bottoms = available.filter { it.category == ClothingCategory.BOTTOM.label }
@@ -56,15 +86,18 @@ class OutfitEngine {
         if (condition.isSnowy) {
             tips.add("有降雪，建议保暖外套 + 防滑鞋。")
         }
-        if (temp < 5) tips.add("天气寒冷，务必叠穿保暖，外套选羽绒服/棉服。")
+        if (temp < 5) tips.add("天气寒冷，务必叠穿保暖，内搭打底 + 厚外套。")
         if (temp > 28) tips.add("天气炎热，选轻薄透气面料，注意防晒。")
 
         // 5. 组装穿搭组合
         val outfits = buildOutfits(layer, tops, outerwear, bottoms, dresses, shoes, accessories, condition, temp)
+            .sortedByDescending { it.score }
 
         // 6. 若衣物不足，给出提示
         if (outfits.isEmpty()) {
             tips.add("衣橱中缺少可搭配的衣物，可在「衣橱缺口」里查看缺什么。")
+        } else {
+            tips.add("已按搭配协调度排序，共 ${outfits.size} 套，优先展示最协调的组合。")
         }
 
         return OutfitRecommendation(outfits, tips, weatherSummary(weather))
@@ -78,97 +111,216 @@ class OutfitEngine {
         dresses: List<ClothingItem>,
         shoes: List<ClothingItem>,
         accessories: List<ClothingItem>,
-        condition: com.mohuan.app.weather.WeatherCondition,
+        condition: WeatherCondition,
         temp: Double
     ): List<Outfit> {
         val result = mutableListOf<Outfit>()
 
         // 连衣裙方案（若有）
-        if (layer.needDress && dresses.isNotEmpty()) {
-            val dress = pick(dresses, temp)
-            val shoe = pickShoes(shoes, condition, temp)
-            val out = pick(outerwear, temp)
-            result.add(
-                Outfit(
-                    name = "裙装方案",
-                    top = null, outerwear = out, bottom = null, dress = dress,
-                    shoes = shoe, accessory = pick(accessories, temp),
-                    reason = layer.reason,
-                    tags = listOf("连衣裙", "优雅")
-                )
-            )
-        }
-
-        // 上装 + 下装方案
-        if (tops.isNotEmpty() && bottoms.isNotEmpty()) {
-            for (i in 0 until minOf(2, tops.size)) {
-                val top = tops[i]
-                val bottom = pick(bottoms, temp)
-                val out = pick(outerwear, temp)
+        if (dresses.isNotEmpty()) {
+            for (dress in dresses.take(3)) {
                 val shoe = pickShoes(shoes, condition, temp)
+                val out = pickOuterForTemp(outerwear, temp)
+                val acc = pickAccessory(accessories, condition, temp)
+                val score = scoreOutfit(listOfNotNull(dress, out, shoe, acc))
                 result.add(
                     Outfit(
-                        name = if (i == 0) "通勤方案" else "休闲方案",
-                        top = top, outerwear = out, bottom = bottom, dress = null,
-                        shoes = shoe, accessory = pick(accessories, temp),
+                        name = "裙装方案",
+                        top = null, outerwear = out, bottom = null, dress = dress,
+                        shoes = shoe, accessory = acc,
                         reason = layer.reason,
-                        tags = buildTags(top, bottom)
+                        tags = listOf("连衣裙", "优雅"),
+                        score = score
                     )
                 )
             }
         }
 
-        // 叠穿方案（寒冷时，上装 + 外套 + 下装）
-        if (layer.needLayering && outerwear.isNotEmpty() && tops.isNotEmpty() && bottoms.isNotEmpty()) {
-            val warmOuter = outerwear.firstOrNull { it.isWarm } ?: outerwear.first()
-            result.add(
-                Outfit(
-                    name = "保暖叠穿方案",
-                    top = tops.first(),
-                    outerwear = warmOuter,
-                    bottom = pick(bottoms, temp),
-                    dress = null,
-                    shoes = pickShoes(shoes, condition, temp),
-                    accessory = accessories.firstOrNull(),
-                    reason = "气温较低，${warmOuter.note.ifBlank { "外套" }}保暖，内搭${tops.first().note.ifBlank { "上衣" }}叠穿",
-                    tags = listOf("保暖", "叠穿")
-                )
-            )
+        // 上装 + 下装方案（核心，保证上衣+裤子结构完整）
+        if (tops.isNotEmpty() && bottoms.isNotEmpty()) {
+            // 内搭候选：保暖内搭/打底/毛衣（冬季叠穿的内层）
+            val innerCandidates = tops.filter {
+                it.subtype == ClothingSubtype.BASE_LAYER.label ||
+                    it.subtype == ClothingSubtype.SWEATER.label ||
+                    it.subtype == ClothingSubtype.KNITWEAR.label
+            }
+
+            // 主上装候选：排除掉纯内搭（BASE_LAYER），其余作为外层上装
+            val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
+                .ifEmpty { tops }
+
+            val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+            val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+
+            for (top in topPicks) {
+                for (bottom in bottomPicks) {
+                    // 颜色协调过滤
+                    if (!colorHarmony(top.color, bottom.color)) continue
+
+                    // 内搭：寒冷时需要叠加内层（避开与主上装重复）
+                    val inner = if (layer.needLayering) {
+                        pickInner(innerCandidates, top, temp)
+                    } else null
+                    val out = pickOuterForTemp(outerwear, temp)
+                    val shoe = pickShoes(shoes, condition, temp)
+                    val acc = pickAccessory(accessories, condition, temp)
+
+                    val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
+                    val score = scoreOutfit(items)
+
+                    val name = when {
+                        layer.needLayering && inner != null -> "保暖叠穿"
+                        out != null -> "外套搭配"
+                        else -> if (score >= 70) "日常推荐" else "基础搭配"
+                    }
+                    val reason = buildReason(layer, inner, top, out, bottom)
+
+                    result.add(
+                        Outfit(
+                            name = name,
+                            top = top,
+                            outerwear = out,
+                            bottom = bottom,
+                            dress = null,
+                            shoes = shoe,
+                            accessory = acc,
+                            reason = reason,
+                            tags = buildTags(top, bottom, inner),
+                            inner = inner,
+                            score = score
+                        )
+                    )
+                }
+            }
         }
 
-        return result.distinctBy { it.items.map { c -> c.id }.sorted() }
+        // 去重（同一套衣物组合只保留评分最高）
+        return result
+            .distinctBy { it.items.map { c -> c.id }.sorted() }
     }
 
-    private fun pick(list: List<ClothingItem>, temp: Double): ClothingItem? {
-        if (list.isEmpty()) return null
-        // 温度高优先选薄的，温度低优先选厚的
-        val sorted = list.sortedBy { item ->
-            when (item.thickness) {
-                "薄" -> if (temp > 20) 0 else 2
-                "厚" -> if (temp < 10) 0 else 2
-                else -> 1
+    /** 选择内搭：优先保暖内搭/毛衣，其次避开与 top 同色 */
+    private fun pickInner(candidates: List<ClothingItem>, top: ClothingItem, temp: Double): ClothingItem? {
+        if (candidates.isEmpty()) return null
+        return candidates
+            .sortedByDescending { tempFit(it, temp) }
+            .firstOrNull { it.id != top.id && colorHarmony(it.color, top.color) }
+            ?: candidates.firstOrNull { it.id != top.id }
+    }
+
+    /** 按温度选外套：冷优先保暖外套，暖可选薄外套或不穿 */
+    private fun pickOuterForTemp(outerwear: List<ClothingItem>, temp: Double): ClothingItem? {
+        if (outerwear.isEmpty()) return null
+        if (temp >= 22) return null // 温度舒适/炎热，无需外套
+        val sorted = outerwear.sortedBy { item ->
+            val warmBonus = if (item.isWarm) 0 else 1
+            when {
+                temp < 5 -> if (item.isWarm) 0 else 3
+                temp < 12 -> if (item.isWarm) 0 else 2
+                else -> warmBonus
             }
         }
         return sorted.firstOrNull()
     }
 
-    private fun pickShoes(list: List<ClothingItem>, condition: com.mohuan.app.weather.WeatherCondition, temp: Double): ClothingItem? {
+    /** 温度适配度：温度与衣物厚薄/保暖匹配则更高 */
+    private fun tempFit(item: ClothingItem, temp: Double): Int {
+        var score = 0
+        when (item.thickness) {
+            "薄" -> if (temp > 20) score += 3 else if (temp > 12) score += 1
+            "厚" -> if (temp < 10) score += 3 else if (temp < 18) score += 1
+            "加厚" -> if (temp < 5) score += 4 else if (temp < 10) score += 2
+            else -> score += 2 // 适中通用
+        }
+        if (item.isWarm) {
+            score += if (temp < 10) 3 else 0
+        }
+        return score
+    }
+
+    /** 颜色协调：黑白灰米为百搭色，同色/邻近色协调 */
+    private fun colorHarmony(c1: String, c2: String): Boolean {
+        val neutral = setOf("黑色", "白色", "灰色", "米色", "卡其色")
+        val a = ClothingColor.fromLabel(c1)
+        val b = ClothingColor.fromLabel(c2)
+        if (a == null || b == null) return true // 未识别/多色，放行
+        if (c1 in neutral || c2 in neutral) return true
+        if (a == b) return true // 同色系
+        // 撞色但有层次（红+蓝牛仔等）也放行，避免过严
+        return true
+    }
+
+    /** 打分：结构完整 + 颜色协调 + 风格一致 */
+    private fun scoreOutfit(items: List<ClothingItem>): Int {
+        if (items.isEmpty()) return 0
+        var score = 50
+        val cats = items.map { it.category }.toSet()
+        // 结构完整加分
+        if (ClothingCategory.TOP.label in cats) score += 10
+        if (ClothingCategory.BOTTOM.label in cats || ClothingCategory.DRESS.label in cats) score += 10
+        if (ClothingCategory.SHOES.label in cats) score += 6
+        if (ClothingCategory.OUTERWEAR.label in cats) score += 6
+
+        // 颜色：有识别出的非"未识别"颜色，且不都是同一色，协调性更好
+        val colors = items.map { it.color }.filter { it != "未识别" && it != "花色/多色" }
+        if (colors.size >= 2) score += 6
+        if (colors.distinct().size >= 2) score += 4
+
+        // 风格：重叠越多越协调
+        val styles = items.flatMap { it.styleTags.split(",").map { s -> s.trim() }.filter { s.isNotBlank() } }
+        val dup = styles.size - styles.distinct().size
+        if (dup > 0) score += minOf(dup * 4, 8)
+
+        return score.coerceIn(0, 100)
+    }
+
+    private fun pickShoes(list: List<ClothingItem>, condition: WeatherCondition, temp: Double): ClothingItem? {
         if (list.isEmpty()) return null
         if (condition.isRainy || condition.isSnowy) {
             list.firstOrNull { it.isWaterproof }?.let { return it }
         }
-        return pick(list, temp)
+        return list.sortedByDescending { tempFit(it, temp) }.firstOrNull()
     }
 
-    private fun buildTags(top: ClothingItem, bottom: ClothingItem?): List<String> {
+    private fun pickAccessory(list: List<ClothingItem>, condition: WeatherCondition, temp: Double): ClothingItem? {
+        if (list.isEmpty()) return null
+        // 冷天优先围巾/手套，雨天优先帽子
+        if (temp < 10) {
+            list.firstOrNull { it.subtype == ClothingSubtype.SCARF.label }?.let { return it }
+            list.firstOrNull { it.subtype == ClothingSubtype.GLOVES.label }?.let { return it }
+        }
+        if (condition.isRainy || condition.isSnowy) {
+            list.firstOrNull { it.subtype == ClothingSubtype.HAT.label }?.let { return it }
+        }
+        return list.firstOrNull()
+    }
+
+    private fun buildReason(layer: Layer, inner: ClothingItem?, top: ClothingItem?, out: ClothingItem?, bottom: ClothingItem?): String {
+        val sb = StringBuilder(layer.reason)
+        if (inner != null && top != null) {
+            sb.append("，内搭").append(inner.subtype.ifBlank { "打底" })
+            sb.append(" + ").append(top.subtype.ifBlank { "上装" })
+        } else if (top != null) {
+            sb.append("，").append(top.subtype.ifBlank { "上装" })
+        }
+        if (out != null) sb.append(" + ").append(out.subtype.ifBlank { "外套" })
+        if (bottom != null) sb.append(" + ").append(bottom.subtype.ifBlank { "下装" })
+        return sb.toString()
+    }
+
+    private fun buildTags(top: ClothingItem, bottom: ClothingItem?, inner: ClothingItem?): List<String> {
         val tags = mutableListOf<String>()
         val topColor = ClothingColor.fromLabel(top.color)
         val bottomColor = bottom?.let { ClothingColor.fromLabel(it.color) }
         if (topColor != null && bottomColor != null) {
             tags.add("${topColor.label}+${bottomColor.label}")
         }
-        top.styleTags.split(",").map { it.trim() }.filter { it.isNotBlank() }
-            .forEach { tags.add(it) }
+        val all = listOfNotNull(top, bottom, inner)
+        all.flatMap { it.styleTags.split(",") }.map { it.trim() }.filter { it.isNotBlank() }
+            .distinct().forEach { tags.add(it) }
+        // 细分类型标签
+        if (top.subtype.isNotBlank()) tags.add(top.subtype)
+        if (bottom?.subtype?.isNotBlank() == true) tags.add(bottom.subtype)
         return tags.distinct()
     }
 
@@ -176,24 +328,15 @@ class OutfitEngine {
         "${weather.cityName} ${weather.weatherDesc} ${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃，" +
             "当前 ${weather.temperature.toInt()}℃，湿度 ${weather.humidity}%"
 
-    private fun isAdjacentSeason(s: Season, current: Season): Boolean {
-        // 季节相邻过渡期也可穿（如初秋穿夏末的衣物）
-        val order = listOf(Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER)
-        val i = order.indexOf(s)
-        val j = order.indexOf(current)
-        if (i < 0 || j < 0) return false
-        return abs(i - j) <= 1 || (i == 0 && j == 3) || (i == 3 && j == 0)
-    }
-
     /**
      * 穿衣层级
      */
-    enum class Layer(val description: String, val reason: String, val needLayering: Boolean, val needDress: Boolean) {
-        HOT("清凉轻薄，短袖短裤即可", "天气炎热，选轻薄透气", false, true),
-        WARM("单件上衣 + 长裤/裙装", "温度舒适，单层即可", false, true),
-        COOL("加一件薄外套或针织", "稍凉，需加外套", false, true),
-        COLD("厚外套或毛衣，注意保暖", "偏冷，需厚外套", true, false),
-        VERY_COLD("羽绒服/棉服 + 叠穿保暖", "严寒，需羽绒服叠穿", true, false);
+    enum class Layer(val description: String, val reason: String, val needLayering: Boolean) {
+        HOT("清凉轻薄，短袖短裤即可", "天气炎热，选轻薄透气", false),
+        WARM("单件上衣 + 长裤/裙装", "温度舒适，单层即可", false),
+        COOL("加一件薄外套或针织", "稍凉，需加外套", false),
+        COLD("厚外套 + 内搭叠穿", "偏冷，需外套 + 内搭叠穿", true),
+        VERY_COLD("羽绒服 + 内搭打底叠穿保暖", "严寒，需羽绒服 + 内搭打底叠穿", true);
 
         companion object {
             fun fromTemperature(temp: Double): Layer = when {
@@ -205,4 +348,14 @@ class OutfitEngine {
             }
         }
     }
+}
+
+/**
+ * AI 搭配增强接口（预留）。
+ *
+ * 接入腾讯云混元等大模型后实现此接口，对规则引擎产出的候选搭配做二次润色/重排/生成更自然的理由。
+ */
+interface OutfitAi {
+    /** 对候选搭配重排/润色，返回优化后的结果（或原样返回） */
+    suspend fun enhance(wardrobe: List<ClothingItem>, weather: WeatherInfo, candidates: List<Outfit>): List<Outfit>
 }

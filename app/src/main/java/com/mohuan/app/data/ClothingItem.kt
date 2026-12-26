@@ -14,8 +14,10 @@ data class ClothingItem(
     val photoPath: String,
     /** 类别：上装/外套/下装/连衣裙/鞋子/配饰 */
     val category: String,
-    /** 季节：春季/夏季/秋季/冬季/四季通用 */
+    /** 季节：可多选，逗号分隔，如 "秋季,冬季"（旧数据为单值，如 "冬季"） */
     val season: String,
+    /** 细分类型：毛衣/卫衣/牛仔裤等（未细分时为空串或"未细分"） */
+    val subtype: String = "",
     /** 主色 */
     val color: String = "未识别",
     /** 材质/厚度：厚/适中/薄 */

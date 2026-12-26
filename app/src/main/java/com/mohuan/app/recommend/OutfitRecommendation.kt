@@ -20,9 +20,13 @@ data class Outfit(
     val shoes: ClothingItem?,
     val accessory: ClothingItem?,
     val reason: String,
-    val tags: List<String>
+    val tags: List<String>,
+    /** 内搭（冬季叠穿用，如保暖内搭/毛衣打底） */
+    val inner: ClothingItem? = null,
+    /** 搭配评分（0-100，越高越协调） */
+    val score: Int = 0
 ) {
     /** 组成这套穿搭的所有衣物 */
     val items: List<ClothingItem>
-        get() = listOfNotNull(top, outerwear, bottom, dress, shoes, accessory)
+        get() = listOfNotNull(inner, top, outerwear, bottom, dress, shoes, accessory)
 }

@@ -56,6 +56,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSeason = MutableStateFlow(currentSeasonByDate())
     val currentSeason: StateFlow<Season> = _currentSeason.asStateFlow()
 
+    /** 是否为「今日推荐」模式（按当前实时气温推荐，不锁定季节） */
+    private val _isTodayRecommend = MutableStateFlow(true)
+    val isTodayRecommend: StateFlow<Boolean> = _isTodayRecommend.asStateFlow()
+
     // 登录状态（云端同步）
     private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
@@ -87,7 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 weatherService.getWeatherByLocation(cached.latitude, cached.longitude, cached.cityName)
                     .onSuccess { w ->
                         _weather.value = w
-                        _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                        refreshRecommendation()
                     }
             }
         }
@@ -111,7 +115,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
                     result.onSuccess { w ->
                         _weather.value = w
-                        _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                        refreshRecommendation()
                     }
                 }
             }
@@ -156,7 +160,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateItem(item: ClothingItem) {
         viewModelScope.launch {
             repo.update(item)
-            // 不再自动同步云端，统一手动同步
+            // 已登录且已同步到云端时，同步更新云端记录（保持云端与本地一致，不丢数据）
+            if (cloud.isLoggedIn && item.cloudId > 0) {
+                cloud.pushUpdateItem(item, withPhoto = false)
+            }
         }
     }
 
@@ -299,6 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 isWaterproof = ci.isWaterproof,
                                 styleTags = ci.styleTags,
                                 note = ci.note,
+                                subtype = ci.subtype,
                                 aiRecognized = false,
                                 cloudId = ci.id
                             )
@@ -335,7 +343,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 选择季节或「今日推荐」。
+     * - 选具体季节：锁定该季节推荐
+     * - 选「今日推荐」（传 ALL_SEASON 作为标记）：按当前实时气温，把所有可穿衣物都纳入搭配
+     */
+    fun selectSeasonOrToday(season: Season) {
+        // 「今日推荐」用 ALL_SEASON 作为入口标记
+        val isToday = season == Season.ALL_SEASON
+        _isTodayRecommend.value = isToday
+        if (isToday) {
+            // 今日推荐：不锁定季节，保留当前自然季节仅用于兜底，按气温生成全部搭配
+            _currentSeason.value = currentSeasonByDate()
+        } else {
+            _currentSeason.value = season
+        }
+        viewModelScope.launch {
+            _gap.value = gapEngine.analyze(_wardrobe.value, _currentSeason.value)
+            refreshRecommendation()
+        }
+    }
+
     fun setSeason(season: Season) {
+        _isTodayRecommend.value = false
         _currentSeason.value = season
         viewModelScope.launch {
             _gap.value = gapEngine.analyze(_wardrobe.value, season)
@@ -356,7 +386,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = weatherService.getWeatherByLocation(geo.latitude, geo.longitude, geo.cityName)
                 result.onSuccess { w ->
                     _weather.value = w
-                    _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                    refreshRecommendation()
                 }.onFailure {
                     _error.value = "已定位到 ${geo.cityName}，但天气数据获取失败，请检查网络后重试"
                 }
@@ -380,7 +410,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = weatherService.getWeatherByLocation(c.latitude, c.longitude, c.cityName)
                 result.onSuccess { w ->
                     _weather.value = w
-                    _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                    refreshRecommendation()
                 }.onFailure {
                     _error.value = "获取天气失败，请检查网络"
                 }
@@ -401,7 +431,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = weatherService.getWeatherByLocation(lat, lng, cityName)
             result.onSuccess { w ->
                 _weather.value = w
-                _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+                refreshRecommendation()
             }.onFailure {
                 _error.value = "获取天气失败，请检查网络"
             }
@@ -411,7 +441,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshRecommendation() {
         val w = _weather.value ?: return
-        _recommendation.value = outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+        _recommendation.value = if (_isTodayRecommend.value) {
+            outfitEngine.recommendToday(_wardrobe.value, w)
+        } else {
+            outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value)
+        }
     }
 
     fun refreshGap() {
