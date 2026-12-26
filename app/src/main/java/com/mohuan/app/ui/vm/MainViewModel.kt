@@ -162,9 +162,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteItem(item: ClothingItem) {
         viewModelScope.launch {
+            // 1. 删除本地记录 + 本地照片
             repo.delete(item)
             PhotoStore.deleteImage(item.photoPath)
-            // 不再自动同步云端删除，统一手动同步
+            // 2. 若已登录且该衣物已同步到云端，同步删除云端记录，避免「云端→本地」时又被拉回来
+            if (cloud.isLoggedIn && item.cloudId > 0) {
+                cloud.pushDeleteItem(item.cloudId)
+            }
         }
     }
 

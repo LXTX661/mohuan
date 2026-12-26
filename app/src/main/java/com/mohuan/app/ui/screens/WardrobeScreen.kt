@@ -42,6 +42,8 @@ fun WardrobeScreen(
     val syncMessage by vm.syncMessage.collectAsState()
     val syncing by vm.syncing.collectAsState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    // 待删除的衣物（点击删除图标时先弹确认框，确认后才真正删除）
+    var pendingDelete by remember { mutableStateOf<ClothingItem?>(null) }
 
     Column(
         modifier = Modifier
@@ -213,7 +215,7 @@ fun WardrobeScreen(
                                 WardrobeItemCard(
                                     item,
                                     onClick = { onItemClick(item) },
-                                    onDelete = { vm.deleteItem(item) }
+                                    onDelete = { pendingDelete = item }
                                 )
                             }
                         }
@@ -221,6 +223,34 @@ fun WardrobeScreen(
                 }
             }
         }
+    }
+
+    // 删除确认对话框
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("确认删除") },
+            text = {
+                Text("确定要删除「${target.category} · ${target.season} · ${target.color}」这件衣物吗？删除后将无法恢复。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteItem(target)
+                        pendingDelete = null
+                    }
+                ) {
+                    Text("删除", color = AccentTerracotta, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+            containerColor = WarmCard,
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 }
 
