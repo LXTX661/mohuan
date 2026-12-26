@@ -20,17 +20,22 @@ class HunyuanOutfitAi : OutfitAi {
     private val client = HunyuanClient()
 
     private val systemPrompt = """
-        你是一位专业的穿搭顾问。用户会给你：当前天气情况、他的衣橱衣物清单、以及若干套「候选搭配」。
-        请你从中挑选出最合适、最协调的 3~5 套搭配，并为每套写一句自然、口语化的推荐理由。
+        你是一位专业的穿搭顾问，负责「校验并优化」用户衣橱的候选搭配。用户会给你：当前天气、衣橱衣物清单、以及若干套候选搭配（每套已列出具体衣物及其角色：内搭/上装/外套/下装/鞋子）。
 
-        要求：
-        1. 必须保证每套搭配结构完整：有上衣，有下装（裤子或裙子），寒冷天气时上衣里要有内搭、外面可加外套。
-        2. 优先考虑颜色协调、风格一致、厚薄与气温匹配。
-        3. 推荐理由要通俗自然，不要出现专业术语，控制在 30 字以内。
-        4. 严格输出 JSON，不要输出任何其他文字。格式如下（index 对应候选搭配里的序号，从 0 开始）：
+        你的任务分两步：
+        第一步【合理性校验】：逐套检查是否有明显不合理的问题，例如：
+        - 结构残缺：缺少上装或缺少下装（裤子/裙子）
+        - 荒谬叠穿：内搭和外层上装是同类厚衣物（例如「毛衣 + 毛衣」「卫衣 + 卫衣」），或穿了多件厚外套
+        - 与天气矛盾：严寒天气却只穿短袖、炎热天气却叠穿羽绒服等
+        判定为不合理的搭配，在输出里用 valid=false 标记。
+
+        第二步【挑选与润色】：从「合理」的搭配里，挑出最协调的 3~5 套，为每套写一句自然、口语化的推荐理由（30 字内，不用专业术语）。
+
+        严格输出 JSON 数组，不要输出任何其他文字。每套候选都必须出现在数组里（valid 标记合理与否），格式如下（index 对应候选序号，从 0 开始）：
         [
-          {"index": 0, "reason": "这套颜色清爽，适合今天的气温"},
-          {"index": 2, "reason": "毛衣叠穿保暖又好看"}
+          {"index": 0, "valid": true,  "reason": "这套颜色清爽，适合今天的气温"},
+          {"index": 1, "valid": false, "reason": ""},
+          {"index": 2, "valid": true,  "reason": "内搭加外套保暖又利落"}
         ]
     """.trimIndent()
 
@@ -47,19 +52,21 @@ class HunyuanOutfitAi : OutfitAi {
         val parsed = parseReply(reply)
         if (parsed.isEmpty()) return candidates
 
-        // 用 AI 返回的 index 顺序重排 + 替换 reason
+        // 用 AI 返回结果：过滤掉 valid=false 的不合理搭配；保留的按 AI 顺序重排 + 替换 reason
         val byIndex = candidates.mapIndexed { i, o -> i to o }.toMap()
         val enhanced = mutableListOf<Outfit>()
         for (p in parsed) {
             val idx = p.first
-            val reason = p.second
+            val valid = p.second
+            val reason = p.third
+            if (!valid) continue // 过滤不合理搭配
             val outfit = byIndex[idx] ?: continue
-            enhanced.add(outfit.copy(reason = reason))
+            enhanced.add(if (reason.isNotBlank()) outfit.copy(reason = reason) else outfit)
         }
-        // 未被 AI 选中的搭配，按原顺序排在后面（保证仍有兜底结果）
-        val selectedIdx = parsed.map { it.first }.toSet()
+        // 未被 AI 明确判定为不合理的搭配，按原顺序排在后面（保证仍有兜底结果）
+        val handledIdx = parsed.map { it.first }.toSet()
         candidates.forEachIndexed { i, o ->
-            if (i !in selectedIdx) enhanced.add(o)
+            if (i !in handledIdx) enhanced.add(o)
         }
         return enhanced.ifEmpty { candidates }
     }
@@ -92,16 +99,21 @@ class HunyuanOutfitAi : OutfitAi {
 
         sb.append("【候选搭配】共 ${candidates.size} 套（序号从 0 开始）：\n")
         candidates.forEachIndexed { i, o ->
-            val itemsDesc = o.items.map { c ->
-                (if (c.subtype.isNotBlank()) c.subtype else c.category) + "(" + c.color + ")"
-            }.joinToString(" + ")
-            sb.append("[$i] ").append(itemsDesc).append("\n")
+            val parts = mutableListOf<String>()
+            // 明确标注每件衣物的角色，便于 AI 校验「内搭 vs 上装」是否重复
+            o.inner?.let { parts.add("内搭:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            o.top?.let { parts.add("上装:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            o.outerwear?.let { parts.add("外套:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            o.bottom?.let { parts.add("下装:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            o.dress?.let { parts.add("连衣裙:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            o.shoes?.let { parts.add("鞋子:${it.subtype.ifBlank { it.category }}(${it.color})") }
+            sb.append("[$i] ").append(parts.joinToString(" + ")).append("\n")
         }
         return sb.toString()
     }
 
-    /** 解析 AI 返回的 JSON，返回 (index, reason) 列表；解析失败返回空列表 */
-    private fun parseReply(reply: String): List<Pair<Int, String>> {
+    /** 解析 AI 返回的 JSON，返回 (index, valid, reason) 列表；解析失败返回空列表 */
+    private fun parseReply(reply: String): List<Triple<Int, Boolean, String>> {
         return try {
             // 去掉可能的 markdown 代码块包裹（```json ... ```），只取中间纯 JSON 部分
             val cleaned = reply
@@ -114,13 +126,14 @@ class HunyuanOutfitAi : OutfitAi {
                     if (start >= 0 && end > start) s.substring(start, end + 1) else s
                 }
             val arr = JSONArray(cleaned)
-            val result = mutableListOf<Pair<Int, String>>()
+            val result = mutableListOf<Triple<Int, Boolean, String>>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val idx = o.optInt("index", -1)
+                val valid = o.optBoolean("valid", true)
                 val reason = o.optString("reason", "").trim()
-                if (idx >= 0 && reason.isNotEmpty()) {
-                    result.add(idx to reason)
+                if (idx >= 0) {
+                    result.add(Triple(idx, valid, reason))
                 }
             }
             result

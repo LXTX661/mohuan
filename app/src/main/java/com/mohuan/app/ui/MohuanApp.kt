@@ -78,11 +78,13 @@ fun MohuanApp(
             composable(Screen.Wardrobe.route) {
                 val wardrobe by vm.wardrobe.collectAsState()
                 val isLoggedIn by vm.isLoggedIn.collectAsState()
+                val loginVerified by vm.loginVerified.collectAsState()
                 WardrobeScreen(
                     vm,
                     onAdd = { navController.navigate(Screen.Add.route) },
                     onLogin = { navController.navigate(Screen.Login.route) },
                     isLoggedIn = isLoggedIn,
+                    loginVerified = loginVerified,
                     onItemClick = { item ->
                         val idx = wardrobe.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                         navController.navigate("detail/${item.id}/$idx")

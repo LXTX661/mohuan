@@ -81,6 +81,8 @@ enum class ClothingSubtype(val label: String, val category: ClothingCategory) {
     POLO("Polo衫", ClothingCategory.TOP),
     TANK("背心", ClothingCategory.TOP),
     BASE_LAYER("保暖内搭", ClothingCategory.TOP),
+    VEST("马甲", ClothingCategory.TOP),
+    DOWN_VEST("羽绒马甲", ClothingCategory.TOP),
 
     // 外套细分
     DOWN_JACKET("羽绒服", ClothingCategory.OUTERWEAR),

@@ -10,6 +10,9 @@ object HunyuanConfig {
     /** 接口地址（广州地域，OpenAI 兼容） */
     const val BASE_URL = "https://tokenhub.tencentmaas.com/v1/chat/completions"
 
+    /** 图生图接口地址（混元 Hy-Image-3.5 图片生成） */
+    const val IMAGE_BASE_URL = "https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/generation"
+
     /** API Key（TokenHub 控制台「API Key 管理」创建，sk- 开头） */
     const val API_KEY = "sk-Za1JWrs4dCKjDLQFsxSNzFrTjyVJ7yGwOf0zjFVUSFjLj88t"
 

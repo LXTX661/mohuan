@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mohuan.app.MohuanApp
 import com.mohuan.app.ai.ClothingRecognizer
+import com.mohuan.app.ai.HunyuanImageGen
 import com.mohuan.app.ai.HunyuanOutfitAi
 import com.mohuan.app.ai.RecognizedClothing
 import com.mohuan.app.cloud.CloudSync
@@ -44,6 +45,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 衣物拍照识别器（腾讯云混元 hy4-flash 图片理解） */
     private val clothingRecognizer = ClothingRecognizer()
 
+    /** 混元图生图美化器（Hy-Image-3.5，用于「拍照不好看→换更好看的同款图」） */
+    private val imageGen = HunyuanImageGen()
+
     private val _wardrobe = MutableStateFlow<List<ClothingItem>>(emptyList())
     val wardrobe: StateFlow<List<ClothingItem>> = _wardrobe.asStateFlow()
 
@@ -73,6 +77,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
 
+    /** 登录状态是否已经过真实验证（token 有效性校验完成） */
+    private val _loginVerified = MutableStateFlow(false)
+    val loginVerified: StateFlow<Boolean> = _loginVerified.asStateFlow()
+
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
@@ -87,7 +95,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeWardrobe()
         // 启动时先加载缓存位置，秒开显示上次天气
         loadCachedWeather()
+        // 启动时真实校验登录状态（token 是否过期/失效），校验完成后才点亮绿色登录态
+        verifyLoginState()
         // 注意：不再启动时自动同步云端，改为用户手动点「本地→云端」「云端→本地」按钮
+    }
+
+    /**
+     * 真实校验登录状态：调用云端带鉴权的轻量请求，确认 token 仍有效。
+     * 校验通过 → 保持已登录；校验失败 → 视为未登录（token 失效），并清除本地失效会话。
+     */
+    private fun verifyLoginState() {
+        if (!cloud.isLoggedIn) {
+            _loginVerified.value = true
+            return
+        }
+        viewModelScope.launch {
+            val valid = cloud.verifySession()
+            if (!valid) {
+                // token 已失效：清除本地失效会话，避免后续同步反复报错
+                cloud.clearSession()
+                _isLoggedIn.value = false
+            }
+            _loginVerified.value = true
+        }
     }
 
     /**
@@ -174,12 +204,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return clothingRecognizer.recognize(imagePath)
     }
 
-    fun updateItem(item: ClothingItem) {
+    /**
+     * 用混元图生图生成「同款衣物」美化图（原图作为参考，生成更清晰好看的版本）。
+     * 生成的图片会保存到衣橱照片目录，返回本地路径列表；失败返回空列表。
+     */
+    suspend fun generateClothingImages(
+        imagePath: String,
+        category: String,
+        color: String,
+        count: Int = 3
+    ): List<String> {
+        // 直接保存到衣橱照片目录，确保生成的图片与普通衣物照片一样被正确管理（同步/删除）
+        val saveDir = java.io.File(getApplication<Application>().filesDir, "wardrobe_photos")
+        return imageGen.generate(imagePath, category, color, count, saveDir)
+    }
+
+    fun updateItem(item: ClothingItem, withPhoto: Boolean = false) {
         viewModelScope.launch {
             repo.update(item)
             // 已登录且已同步到云端时，同步更新云端记录（保持云端与本地一致，不丢数据）
             if (cloud.isLoggedIn && item.cloudId > 0) {
-                cloud.pushUpdateItem(item, withPhoto = false)
+                cloud.pushUpdateItem(item, withPhoto = withPhoto)
             }
         }
     }
@@ -214,6 +259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = cloud.login(cloud.auth.formatPhone(phone), verificationId, code)
             _isLoggedIn.value = cloud.isLoggedIn
+            _loginVerified.value = true // 刚登录成功，token 已验证有效
             if (ok) {
                 onResult(true, null)
                 // 登录成功后不再自动同步，由用户手动点按钮决定同步方向
@@ -227,6 +273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             cloud.logout()
             _isLoggedIn.value = false
+            _loginVerified.value = true
         }
     }
 

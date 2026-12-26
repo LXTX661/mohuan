@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +51,12 @@ fun AddClothingScreen(
     // AI 识别状态
     var recognizing by remember { mutableStateOf(false) }
     var recognizeMessage by remember { mutableStateOf<String?>(null) }
+
+    // AI 美化换图状态
+    var generatingImages by remember { mutableStateOf(false) }
+    var generatedImages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showImagePicker by remember { mutableStateOf(false) }
+    var genMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     // 相册选图
@@ -166,6 +174,38 @@ fun AddClothingScreen(
                         fontSize = 13.sp,
                         color = if (msg.startsWith("识别完成")) AccentSage else TextSecondary
                     )
+                }
+
+                // AI 美化换图按钮：拍照不好看时，生成更好看的同款图供选择
+                OutlinedButton(
+                    onClick = {
+                        val path = photoPath ?: return@OutlinedButton
+                        scope.launch {
+                            generatingImages = true
+                            genMessage = null
+                            val imgs = vm.generateClothingImages(path, category, color, 3)
+                            generatingImages = false
+                            if (imgs.isNotEmpty()) {
+                                generatedImages = imgs
+                                showImagePicker = true
+                            } else {
+                                genMessage = "生成失败，请检查网络后重试（或确认已在 TokenHub 开通生图模型）"
+                            }
+                        }
+                    },
+                    enabled = !generatingImages,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (generatingImages) "AI 美化生成中…" else "AI 美化换图（生成更好看的同款）",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                genMessage?.let { msg ->
+                    Text(msg, fontSize = 13.sp, color = TextSecondary)
                 }
             }
 
@@ -286,6 +326,20 @@ fun AddClothingScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+        }
+
+        // AI 美化换图选图弹窗：展示原图 + 生成的候选图，用户点选其一
+        if (showImagePicker) {
+            ImagePickerDialog(
+                originalPath = photoPath,
+                generatedPaths = generatedImages,
+                onPick = { picked ->
+                    if (picked != null) {
+                        photoPath = picked
+                    }
+                    showImagePicker = false
+                }
+            )
         }
     }
 }
@@ -441,4 +495,87 @@ private fun buildSeasonString(selected: Set<String>): String {
     val concrete = order.map { it.label }.filter { it in selected }
     if (concrete.isEmpty()) return Season.ALL_SEASON.label
     return concrete.joinToString(",")
+}
+
+/**
+ * 「AI 美化换图」选图弹窗：左侧展示原图，右侧横向滑动展示生成的候选图。
+ * 用户点选任意一张即采用；点「换一批」重新生成；点「取消」保持原图。
+ *
+ * @param originalPath   原图（用户自拍）
+ * @param generatedPaths AI 生成的候选图列表
+ * @param onPick         选中结果回调（null 表示取消，保持原图）
+ * @param onRefresh      可选：点「换一批」时触发重新生成
+ */
+@Composable
+fun ImagePickerDialog(
+    originalPath: String?,
+    generatedPaths: List<String>,
+    onPick: (String?) -> Unit,
+    onRefresh: (() -> Unit)? = null
+) {
+    AlertDialog(
+        onDismissRequest = { onPick(null) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择图片", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Spacer(Modifier.weight(1f))
+                if (onRefresh != null) {
+                    TextButton(onClick = onRefresh) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "换一批", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("换一批", color = AccentTerracotta, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        text = {
+            Column {
+                Text("点击任意一张图片采用它（第一张为你的原图）", fontSize = 12.sp, color = TextSecondary)
+                Spacer(Modifier.height(12.dp))
+
+                // 横向滑动：原图 + 生成图
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // 原图
+                    originalPath?.let { path ->
+                        item(key = "original") {
+                            PickableImage(path, label = "原图", onClick = { onPick(path) })
+                        }
+                    }
+                    // 生成图
+                    items(generatedPaths.size, key = { "gen_$it" }) { i ->
+                        PickableImage(generatedPaths[i], label = "AI ${i + 1}", onClick = { onPick(generatedPaths[i]) })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onPick(null) }) {
+                Text("取消", color = TextSecondary)
+            }
+        },
+        containerColor = WarmCard,
+        shape = RoundedCornerShape(16.dp)
+    )
+}
+
+/** 选图弹窗里的单张可点选图片卡片 */
+@Composable
+private fun PickableImage(path: String, label: String, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = path,
+            contentDescription = label,
+            modifier = Modifier
+                .size(120.dp)
+                .background(WarmBeige, RoundedCornerShape(12.dp)),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(label, fontSize = 11.sp, color = TextSecondary)
+    }
 }

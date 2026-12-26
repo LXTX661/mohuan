@@ -26,6 +26,7 @@ import coil.compose.AsyncImage
 import com.mohuan.app.data.*
 import com.mohuan.app.ui.theme.*
 import com.mohuan.app.ui.vm.MainViewModel
+import kotlinx.coroutines.launch
 
 /**
  * 衣物详情页：照片可全屏查看、放大缩小、左右翻页浏览；支持编辑（可取消/确认）
@@ -201,6 +202,15 @@ private fun EditClothingScreen(
     var note by remember { mutableStateOf(item.note) }
     var selectedStyles by remember { mutableStateOf(item.styleTags.split(",").filter { it.isNotBlank() }.toSet()) }
 
+    // 照片替换状态（AI 美化换图）
+    var currentPhoto by remember { mutableStateOf(item.photoPath) }
+    var photoChanged by remember { mutableStateOf(false) }
+    var generatingImages by remember { mutableStateOf(false) }
+    var generatedImages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showImagePicker by remember { mutableStateOf(false) }
+    var genMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -215,6 +225,7 @@ private fun EditClothingScreen(
                         onClick = {
                             vm.updateItem(
                                 item.copy(
+                                    photoPath = currentPhoto,
                                     category = category,
                                     season = buildSeasonString(selectedSeasons),
                                     subtype = subtype,
@@ -224,7 +235,8 @@ private fun EditClothingScreen(
                                     isWaterproof = isWaterproof,
                                     styleTags = selectedStyles.joinToString(","),
                                     note = note
-                                )
+                                ),
+                                withPhoto = photoChanged
                             )
                             onDone()
                         }
@@ -242,9 +254,9 @@ private fun EditClothingScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 照片预览（小图）
+            // 照片预览（小图）+ AI 美化换图
             AsyncImage(
-                model = item.photoPath,
+                model = currentPhoto,
                 contentDescription = "衣物照片",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -252,6 +264,35 @@ private fun EditClothingScreen(
                     .height(180.dp)
                     .background(WarmBeige, RoundedCornerShape(16.dp))
             )
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        generatingImages = true
+                        genMessage = null
+                        val imgs = vm.generateClothingImages(currentPhoto, category, color, 3)
+                        generatingImages = false
+                        if (imgs.isNotEmpty()) {
+                            generatedImages = imgs
+                            showImagePicker = true
+                        } else {
+                            genMessage = "生成失败，请检查网络后重试（或确认已在 TokenHub 开通生图模型）"
+                        }
+                    }
+                },
+                enabled = !generatingImages,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Filled.AutoFixHigh, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (generatingImages) "AI 美化生成中…" else "AI 美化换图（生成更好看的同款）",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            genMessage?.let { msg ->
+                Text(msg, fontSize = 13.sp, color = TextSecondary)
+            }
 
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) {
                 category = it
@@ -341,6 +382,7 @@ private fun EditClothingScreen(
                     onClick = {
                         vm.updateItem(
                             item.copy(
+                                photoPath = currentPhoto,
                                 category = category,
                                 season = buildSeasonString(selectedSeasons),
                                 subtype = subtype,
@@ -350,7 +392,8 @@ private fun EditClothingScreen(
                                 isWaterproof = isWaterproof,
                                 styleTags = selectedStyles.joinToString(","),
                                 note = note
-                            )
+                            ),
+                            withPhoto = photoChanged
                         )
                         onDone()
                     },
@@ -361,6 +404,21 @@ private fun EditClothingScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+        }
+
+        // AI 美化换图选图弹窗
+        if (showImagePicker) {
+            ImagePickerDialog(
+                originalPath = currentPhoto,
+                generatedPaths = generatedImages,
+                onPick = { picked ->
+                    if (picked != null) {
+                        currentPhoto = picked
+                        photoChanged = true
+                    }
+                    showImagePicker = false
+                }
+            )
         }
     }
 }

@@ -36,6 +36,7 @@ fun WardrobeScreen(
     onAdd: () -> Unit,
     onLogin: () -> Unit,
     isLoggedIn: Boolean,
+    loginVerified: Boolean = true,
     onItemClick: (ClothingItem) -> Unit
 ) {
     val wardrobe by vm.wardrobe.collectAsState()
@@ -61,20 +62,41 @@ fun WardrobeScreen(
                 Text("我的衣橱", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 Text("共 ${wardrobe.size} 件衣物", fontSize = 13.sp, color = TextSecondary)
             }
-            // 云同步登录按钮
-            IconButton(
-                onClick = onLogin,
-                modifier = Modifier.background(
-                    if (isLoggedIn) AccentSage.copy(alpha = 0.2f) else WarmCard,
-                    RoundedCornerShape(14.dp)
-                )
-            ) {
-                Icon(
-                    if (isLoggedIn) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
-                    contentDescription = "云同步",
-                    tint = if (isLoggedIn) AccentSage else TextSecondary
-                )
+            // 云同步登录按钮：未登录=灰色，已登录(经真实验证)=绿色，一眼区分
+            // 仅当 loginVerified=true 时才以「已登录绿色」点亮，验证期间显示灰色过渡
+            val loginColor = when {
+                !loginVerified -> TextSecondary // 验证中/未验证：灰色
+                isLoggedIn -> AccentSage          // 已登录且验证通过：绿色
+                else -> TextSecondary             // 未登录：灰色
             }
+            val loginBg = when {
+                !loginVerified -> WarmCard
+                isLoggedIn -> AccentSage.copy(alpha = 0.18f)
+                else -> WarmCard
+            }
+            Box(
+                modifier = Modifier
+                    .background(loginBg, RoundedCornerShape(14.dp))
+                    .clickable(onClick = onLogin)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (isLoggedIn) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
+                        contentDescription = "云同步登录状态",
+                        tint = loginColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (isLoggedIn) "已登录" else "未登录",
+                        color = loginColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = onAdd,
                 modifier = Modifier.background(AccentOrange, RoundedCornerShape(14.dp))

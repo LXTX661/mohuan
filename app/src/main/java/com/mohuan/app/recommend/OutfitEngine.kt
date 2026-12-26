@@ -138,11 +138,12 @@ class OutfitEngine {
 
         // 上装 + 下装方案（核心，保证上衣+裤子结构完整）
         if (tops.isNotEmpty() && bottoms.isNotEmpty()) {
-            // 内搭候选：保暖内搭/打底/毛衣（冬季叠穿的内层）
+            // 内搭候选：真正的「内层打底」——保暖内搭/打底衫/长袖T恤。
+            // 注意：毛衣、卫衣、针织衫属于「外层上装」，不应作为内搭（否则会出现「两件毛衣」叠穿的荒谬搭配）。
             val innerCandidates = tops.filter {
                 it.subtype == ClothingSubtype.BASE_LAYER.label ||
-                    it.subtype == ClothingSubtype.SWEATER.label ||
-                    it.subtype == ClothingSubtype.KNITWEAR.label
+                    it.subtype == ClothingSubtype.SWEATSHIRT.label ||
+                    it.subtype == ClothingSubtype.T_SHIRT.label
             }
 
             // 主上装候选：排除掉纯内搭（BASE_LAYER），其余作为外层上装
@@ -157,7 +158,7 @@ class OutfitEngine {
                     // 颜色协调过滤
                     if (!colorHarmony(top.color, bottom.color)) continue
 
-                    // 内搭：寒冷时需要叠加内层（避开与主上装重复）
+                    // 内搭：寒冷时需要叠加内层（避开与主上装重复，且内搭必须是「内层」类型）
                     val inner = if (layer.needLayering) {
                         pickInner(innerCandidates, top, temp)
                     } else null

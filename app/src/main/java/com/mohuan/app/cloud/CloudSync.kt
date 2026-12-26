@@ -46,6 +46,24 @@ class CloudSync(context: Context) {
     }
 
     /**
+     * 真实校验当前登录状态：向云端发一个带鉴权的轻量请求，
+     * 根据返回码判断 access token 是否仍然有效（未过期/未失效）。
+     *
+     * 仅本地存有 token 不足以判断「已登录」，token 可能已过期或被撤销，
+     * 因此登录按钮的绿色/灰色状态必须基于本方法的真实验证结果。
+     */
+    suspend fun verifySession(): Boolean {
+        if (client.accessToken.isNullOrBlank()) return false
+        return try {
+            val resp = client.get(CloudConfig.DB_PATH + "/clothing_items?select=id&limit=1", withAuth = true)
+            // 200 表示鉴权通过；401/403 表示 token 失效
+            resp.isSuccess
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * 从 access_token（JWT）的 payload 里解析 sub 字段作为 uid 兜底。
      * token 形如 header.payload.signature，payload 是 base64url 编码的 JSON，其中 sub 即用户 id。
      */
