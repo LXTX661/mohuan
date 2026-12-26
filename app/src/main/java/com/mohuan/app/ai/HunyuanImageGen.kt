@@ -117,7 +117,7 @@ class HunyuanImageGen {
             val dataArr = json.optJSONArray("data")
             if (dataArr != null) {
                 for (i in 0 until dataArr.length()) {
-                    val u = dataArr.optJSONObject(i)?.optString("url", "")
+                    val u = dataArr.optJSONObject(i)?.optString("url") ?: ""
                     if (u.isNotBlank()) urls.add(u)
                 }
             }
@@ -125,7 +125,7 @@ class HunyuanImageGen {
             if (urls.isEmpty()) {
                 val choices = json.optJSONArray("choices")
                 val delta = choices?.optJSONObject(0)?.optJSONObject("delta")
-                val imgUrl = delta?.optJSONObject("image")?.optString("url", "")
+                val imgUrl = delta?.optJSONObject("image")?.optString("url") ?: ""
                 if (imgUrl.isNotBlank()) urls.add(imgUrl)
             }
             urls
