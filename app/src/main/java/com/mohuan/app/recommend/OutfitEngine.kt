@@ -58,17 +58,19 @@ class OutfitEngine {
         tips.add("当前气温 ${temp.toInt()}℃（体感 ${weather.feelsLike.toInt()}℃），建议${layer.description}。")
 
         // 2. 筛选可穿衣物：
-        //    - 今日推荐模式：主要按气温/厚薄匹配，季节放宽（全部纳入）
-        //    - 普通模式：按季节（含多选）+ 相邻季节过渡筛选
+        //    - 今日推荐模式：按当前实时气温，全部纳入，靠 tempFit 打分排序
+        //    - 选具体季节：严格匹配该季节（含四季通用），并叠加「该季节不适合的厚度/保暖衣物剔除」
+        //      —— 修复：之前用 matchesWithAdjacent 把相邻季节（点夏季把春/秋）也放进来，导致推荐乱
         val available = wardrobe.filter { item ->
             if (todayMode) {
-                true // 今日推荐：全部纳入，靠 tempFit 打分排序
+                true
             } else {
-                Season.matchesWithAdjacent(item.season, season)
+                Season.matches(item.season, season) && seasonAllowsThickness(item, season)
             }
         }
 
         if (available.isEmpty()) {
+            tips.add("衣橱中还没有适合${season.label}的衣物，可在「衣橱缺口」里查看缺什么，或先添加应季衣物。")
             return OutfitRecommendation(emptyList(), tips, weatherSummary(weather))
         }
 
@@ -260,6 +262,20 @@ class OutfitEngine {
         return score
     }
 
+    /**
+     * 季节-厚度合理性：选定某个季节时，剔除该季节明显穿不了的厚度/保暖衣物。
+     * - 夏季：剔除「厚」「加厚」以及保暖衣物（羽绒服、厚毛衣等）
+     * - 春季/秋季：剔除「加厚」（羽绒服级别）
+     * - 冬季：全部允许
+     */
+    private fun seasonAllowsThickness(item: ClothingItem, season: Season): Boolean {
+        return when (season) {
+            Season.SUMMER -> !item.isWarm && item.thickness != "厚" && item.thickness != "加厚"
+            Season.SPRING, Season.AUTUMN -> item.thickness != "加厚" && !item.isWarm
+            else -> true // 冬季、四季通用等
+        }
+    }
+
     /** 温度适配度：温度与衣物厚薄/保暖匹配则更高 */
     private fun tempFit(item: ClothingItem, temp: Double): Int {
         var score = 0
@@ -275,40 +291,176 @@ class OutfitEngine {
         return score
     }
 
-    /** 颜色协调：黑白灰米为百搭色，同色/邻近色协调 */
+    // ============ 审美规则（色彩理论 + 风格/场合协调） ============
+
+    /** 中性色（百搭色）：与任何颜色都能搭 */
+    private val neutralColors = setOf("黑色", "白色", "灰色", "米色", "卡其色")
+
+    /** 暖色系 */
+    private val warmColors = setOf("红色", "橙色", "黄色", "棕色", "粉色", "紫色")
+
+    /** 冷色系 */
+    private val coolColors = setOf("蓝色", "绿色", "牛仔蓝")
+
+    /** 容易撞色打架的颜色对（都饱和且互补）——同时出现时扣分 */
+    private val clashingPairs = setOf(
+        "红色|绿色", "绿色|红色",
+        "黄色|紫色", "紫色|黄色",
+        "橙色|蓝色", "蓝色|橙色",
+        "红色|紫色", "紫色|红色"
+    )
+
+    /** 同色系/邻近色对（搭配起来柔和统一，加分） */
+    private val analogousPairs = setOf(
+        "蓝色|牛仔蓝", "牛仔蓝|蓝色",
+        "蓝色|灰色", "灰色|蓝色",
+        "米色|卡其色", "卡其色|米色",
+        "棕色|卡其色", "卡其色|棕色",
+        "粉色|红色", "红色|粉色",
+        "黄色|橙色", "橙色|黄色",
+        "绿色|牛仔蓝", "牛仔蓝|绿色",
+        "棕色|米色", "米色|棕色"
+    )
+
+    /** 风格冲突对：同一套里出现两种对立风格会显得不伦不类 */
+    private val styleConflicts = setOf(
+        "运动|商务", "商务|运动",
+        "运动|正装", "正装|运动",
+        "运动|优雅", "优雅|运动",
+        "甜美|商务", "商务|甜美",
+        "甜美|正装", "正装|甜美",
+        "街头|商务", "商务|街头",
+        "街头|正装", "正装|街头",
+        "户外|商务", "商务|户外",
+        "户外|正装", "正装|户外"
+    )
+
+    /**
+     * 颜色搭配是否协调（硬过滤）：只有「明显撞色（饱和互补对）」才判不协调，
+     * 其余都放行，由 scoreOutfit 再按协调度打分。
+     */
     private fun colorHarmony(c1: String, c2: String): Boolean {
-        val neutral = setOf("黑色", "白色", "灰色", "米色", "卡其色")
-        val a = ClothingColor.fromLabel(c1)
-        val b = ClothingColor.fromLabel(c2)
-        if (a == null || b == null) return true // 未识别/多色，放行
-        if (c1 in neutral || c2 in neutral) return true
-        if (a == b) return true // 同色系
-        // 撞色但有层次（红+蓝牛仔等）也放行，避免过严
+        if (c1.isBlank() || c2.isBlank()) return true
+        if (c1 == "未识别" || c2 == "未识别" || c1 == "花色/多色" || c2 == "花色/多色") return true
+        if (c1 in neutralColors || c2 in neutralColors) return true // 中性色百搭
+        if (c1 == c2) return true // 同色系
+        // 明确撞色对 → 不协调
+        if ("$c1|$c2" in clashingPairs) return false
         return true
     }
 
-    /** 打分：结构完整 + 颜色协调 + 风格一致 */
+    /**
+     * 颜色搭配得分（0~N）：
+     * - 中性色 + 任意色 → +8（最稳妥的高级配色）
+     * - 同色系/邻近色 → +6（柔和统一）
+     * - 冷暖呼应（同属暖色或同属冷色）→ +4
+     * - 三色原则：全身有效颜色≤3 → +4；>4 → -4
+     * - 出现撞色对 → 每个 -5
+     */
+    private fun colorScore(colors: List<String>): Int {
+        val valid = colors.filter { it.isNotBlank() && it != "未识别" && it != "花色/多色" }
+        if (valid.isEmpty()) return 0
+        var s = 0
+        var neutralCount = 0
+        for (c in valid) if (c in neutralColors) neutralCount++
+
+        // 两两关系评分
+        val pairs = valid.distinct().toList()
+        for (i in pairs.indices) {
+            for (j in i + 1 until pairs.size) {
+                val a = pairs[i]; val b = pairs[j]
+                if (a in neutralColors || b in neutralColors) {
+                    s += 8
+                } else if ("$a|$b" in analogousPairs) {
+                    s += 6
+                } else if ("$a|$b" in clashingPairs) {
+                    s -= 5
+                } else if (a in warmColors && b in warmColors) {
+                    s += 4
+                } else if (a in coolColors && b in coolColors) {
+                    s += 4
+                } else {
+                    s += 2 // 冷暖混搭，不算错但不突出
+                }
+            }
+        }
+        // 三色原则
+        val distinctColors = valid.distinct()
+        when {
+            distinctColors.size <= 3 -> s += 4
+            distinctColors.size == 4 -> s -= 2
+            distinctColors.size >= 5 -> s -= 5
+        }
+        // 纯中性色（黑白灰）很高级，但全黑全白单调
+        if (neutralCount == distinctColors.size) {
+            s += if (distinctColors.size >= 2) 3 else -2
+        }
+        return s
+    }
+
+    /** 风格协调得分：风格标签重合加分，对立风格扣分 */
+    private fun styleScore(items: List<ClothingItem>): Int {
+        val allStyles = items.flatMap { it.styleTags.split(",").map { x -> x.trim() }.filter { it.isNotBlank() } }
+        if (allStyles.isEmpty()) return 0
+        var s = 0
+        // 重合风格
+        val dup = allStyles.size - allStyles.distinct().size
+        if (dup > 0) s += minOf(dup * 4, 10)
+        // 对立风格
+        val distinct = allStyles.distinct().toList()
+        for (i in distinct.indices) {
+            for (j in i + 1 until distinct.size) {
+                if ("${distinct[i]}|${distinct[j]}" in styleConflicts) s -= 6
+            }
+        }
+        return s
+    }
+
+    /**
+     * 综合审美打分（0~100）：
+     * 结构完整 + 色彩协调 + 风格一致 + 厚薄统一 + 鞋与整体协调
+     */
     private fun scoreOutfit(items: List<ClothingItem>): Int {
         if (items.isEmpty()) return 0
-        var score = 50
+        var score = 40
         val cats = items.map { it.category }.toSet()
-        // 结构完整加分
-        if (ClothingCategory.TOP.label in cats) score += 10
-        if (ClothingCategory.BOTTOM.label in cats || ClothingCategory.DRESS.label in cats) score += 10
-        if (ClothingCategory.SHOES.label in cats) score += 6
-        if (ClothingCategory.OUTERWEAR.label in cats) score += 6
 
-        // 颜色：有识别出的非"未识别"颜色，且不都是同一色，协调性更好
-        val colors = items.map { it.color }.filter { it != "未识别" && it != "花色/多色" }
-        if (colors.size >= 2) score += 6
-        if (colors.distinct().size >= 2) score += 4
+        // 1. 结构完整
+        if (ClothingCategory.TOP.label in cats) score += 8
+        if (ClothingCategory.BOTTOM.label in cats || ClothingCategory.DRESS.label in cats) score += 8
+        if (ClothingCategory.SHOES.label in cats) score += 5
+        if (ClothingCategory.OUTERWEAR.label in cats) score += 4
 
-        // 风格：重叠越多越协调
-        val styles = items.flatMap { it.styleTags.split(",").map { s -> s.trim() }.filter { it.isNotBlank() } }
-        val dup = styles.size - styles.distinct().size
-        if (dup > 0) score += minOf(dup * 4, 8)
+        // 2. 色彩（核心审美项）
+        score += colorScore(items.map { it.color }).coerceIn(-10, 20)
+
+        // 3. 风格/场合
+        score += styleScore(items).coerceIn(-10, 12)
+
+        // 4. 厚薄统一：上下装厚薄差太大（如薄T恤+加厚裤子）不协调
+        val garmentThick = items.filter { it.category == ClothingCategory.TOP.label || it.category == ClothingCategory.BOTTOM.label }
+            .map { thicknessRank(it.thickness) }
+        if (garmentThick.size >= 2 && (garmentThick.max() - garmentThick.min()) >= 2) score -= 4
+
+        // 5. 鞋与整体协调：鞋颜色与身上某件同色系/中性色 → 加分（鞋子呼应全身）
+        val shoes = items.filter { it.category == ClothingCategory.SHOES.label }
+        val others = items.filter { it.category != ClothingCategory.SHOES.label }
+        if (shoes.isNotEmpty() && others.isNotEmpty()) {
+            val shoeColor = shoes.first().color
+            val matched = others.any { it.color == shoeColor || (shoeColor in neutralColors) || (it.color in neutralColors) }
+            if (matched) score += 3
+        }
 
         return score.coerceIn(0, 100)
+    }
+
+    /** 厚度量化：薄=0 适中=1 厚=2 加厚=3 */
+    private fun thicknessRank(t: String): Int = when (t) {
+        "薄" -> 0
+        "适中" -> 1
+        "厚" -> 2
+        "加厚" -> 3
+        else -> 1
     }
 
     private fun pickShoes(list: List<ClothingItem>, condition: WeatherCondition, temp: Double): ClothingItem? {
@@ -630,6 +782,14 @@ class OutfitEngine {
  * 接入腾讯云混元等大模型后实现此接口，对规则引擎产出的候选搭配做二次润色/重排/生成更自然的理由。
  */
 interface OutfitAi {
-    /** 对候选搭配重排/润色，返回优化后的结果（或原样返回） */
-    suspend fun enhance(wardrobe: List<ClothingItem>, weather: WeatherInfo, candidates: List<Outfit>): List<Outfit>
+    /**
+     * 对候选搭配重排/润色，返回优化后的结果（或原样返回）。
+     * @param season 目标季节；传 null 表示「今日推荐」（按实时气温，不锁定季节）
+     */
+    suspend fun enhance(
+        wardrobe: List<ClothingItem>,
+        weather: WeatherInfo,
+        candidates: List<Outfit>,
+        season: Season? = null
+    ): List<Outfit>
 }

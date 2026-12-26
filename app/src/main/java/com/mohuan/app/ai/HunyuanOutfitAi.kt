@@ -1,6 +1,7 @@
 package com.mohuan.app.ai
 
 import com.mohuan.app.data.ClothingItem
+import com.mohuan.app.data.Season
 import com.mohuan.app.recommend.Outfit
 import com.mohuan.app.recommend.OutfitAi
 import com.mohuan.app.weather.WeatherInfo
@@ -20,33 +21,41 @@ class HunyuanOutfitAi : OutfitAi {
     private val client = HunyuanClient()
 
     private val systemPrompt = """
-        你是一位专业的穿搭顾问，负责「校验并优化」用户衣橱的候选搭配。用户会给你：当前天气、衣橱衣物清单、以及若干套候选搭配（每套已列出具体衣物及其角色：内搭/上装/外套/下装/鞋子）。
+        你是一位审美在线的专业穿搭顾问，负责「校验并优化」用户衣橱的候选搭配。用户会给你：当前天气、衣橱衣物清单、以及若干套候选搭配（每套已列出具体衣物及其角色：内搭/上装/外套/下装/鞋子，含颜色/厚度/风格）。
 
-        你的任务分两步：
-        第一步【合理性校验】：逐套检查是否有明显不合理的问题，例如：
+        你的任务分三步：
+
+        第一步【合理性校验】——逐套检查有没有硬伤，有则 valid=false：
         - 结构残缺：缺少上装或缺少下装（裤子/裙子）
-        - 荒谬叠穿：内搭和外层上装是同类厚衣物（例如「毛衣 + 毛衣」「卫衣 + 卫衣」），或穿了多件厚外套
-        - 与天气矛盾：严寒天气却只穿短袖、炎热天气却叠穿羽绒服等
-        判定为不合理的搭配，在输出里用 valid=false 标记。
+        - 荒谬叠穿：内搭和外层上装是同类厚衣物（如「毛衣+毛衣」「卫衣+卫衣」），或穿了两件厚外套
+        - 与天气/季节矛盾：严寒只穿短袖、炎热叠穿羽绒服；「夏季」推荐里出现毛衣/羽绒服/厚裤
+        - 明显撞色：饱和互补色硬碰（红+绿、黄+紫、橙+蓝等）
 
-        第二步【挑选与润色】：从「合理」的搭配里，挑出最协调的 3~5 套，为每套写一句自然、口语化的推荐理由（30 字内，不用专业术语）。
+        第二步【审美评分】——按真实时尚审美给合理搭配排序（越靠前越推荐）：
+        - 色彩：中性色（黑白灰米卡其）打底+一个点缀色最稳；同色系/邻近色柔和；全身颜色≤3种；
+        - 风格统一：运动配运动、通勤配通勤；避免「运动+商务」「街头+正装」这类冲突
+        - 厚薄协调：上下装厚薄相近，鞋的风格与整体一致
+        - 场合与季节：与指定季节/气温契合
 
-        严格输出 JSON 数组，不要输出任何其他文字。每套候选都必须出现在数组里（valid 标记合理与否），格式如下（index 对应候选序号，从 0 开始）：
+        第三步【挑选与润色】——从合理搭配里挑出最协调的 3~5 套（按推荐度从高到低排序），为每套写一句自然、口语化、有审美理由的推荐（30字内，如「灰+白基础上衣，蓝色牛仔提亮，清爽利落」）。
+
+        严格只输出 JSON 数组，不要任何其他文字。每套候选都要出现（valid 标记合理与否），index 是候选序号从 0 开始：
         [
-          {"index": 0, "valid": true,  "reason": "这套颜色清爽，适合今天的气温"},
+          {"index": 0, "valid": true,  "reason": "黑白灰打底配牛仔裤，清爽利落"},
           {"index": 1, "valid": false, "reason": ""},
-          {"index": 2, "valid": true,  "reason": "内搭加外套保暖又利落"}
+          {"index": 2, "valid": true,  "reason": "米色+卡其同色系，温柔耐看"}
         ]
     """.trimIndent()
 
     override suspend fun enhance(
         wardrobe: List<ClothingItem>,
         weather: WeatherInfo,
-        candidates: List<Outfit>
+        candidates: List<Outfit>,
+        season: Season?
     ): List<Outfit> {
         if (candidates.isEmpty()) return candidates
 
-        val userPrompt = buildPrompt(wardrobe, weather, candidates)
+        val userPrompt = buildPrompt(wardrobe, weather, candidates, season)
         val reply = client.chat(systemPrompt, userPrompt) ?: return candidates
 
         val parsed = parseReply(reply)
@@ -75,14 +84,21 @@ class HunyuanOutfitAi : OutfitAi {
     private fun buildPrompt(
         wardrobe: List<ClothingItem>,
         weather: WeatherInfo,
-        candidates: List<Outfit>
+        candidates: List<Outfit>,
+        season: Season?
     ): String {
         val sb = StringBuilder()
         sb.append("【当前天气】\n")
         sb.append("城市：${weather.cityName}，天气：${weather.weatherDesc}，")
         sb.append("当前气温 ${weather.temperature.toInt()}℃，体感 ${weather.feelsLike.toInt()}℃，")
         sb.append("今日 ${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃，湿度 ${weather.humidity}%，")
-        sb.append("降水概率 ${weather.precipProbability}%。\n\n")
+        sb.append("降水概率 ${weather.precipProbability}%。\n")
+        // 明确告诉 AI 本次推荐的目标季节 / 模式，便于校验季节合理性
+        if (season != null) {
+            sb.append("【本次推荐的目标季节】${season.label}：只应推荐适合${season.label}的搭配，明显不属于该季节（如夏季出现羽绒服/毛衣/厚裤）的搭配要判 valid=false。\n\n")
+        } else {
+            sb.append("【本次推荐模式】今日推荐：按当前实时气温推荐，不锁定季节。\n\n")
+        }
 
         sb.append("【衣橱衣物】共 ${wardrobe.size} 件：\n")
         wardrobe.forEach { item ->
@@ -92,6 +108,7 @@ class HunyuanOutfitAi : OutfitAi {
             parts.add(item.color)
             if (item.thickness != "适中") parts.add(item.thickness)
             if (item.isWarm) parts.add("保暖")
+            if (item.season.isNotBlank()) parts.add("季节:${item.season}")
             if (item.styleTags.isNotBlank()) parts.add(item.styleTags)
             sb.append("- ").append(parts.joinToString("，")).append("\n")
         }

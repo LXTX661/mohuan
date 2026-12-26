@@ -12,8 +12,8 @@ android {
         applicationId = "com.mohuan.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 24
-        versionName = "2.21.0"
+        versionCode = 25
+        versionName = "2.22.0"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -211,6 +211,10 @@ private fun EditClothingScreen(
     var genMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    // AI 智能识别状态（识别照片 → 自动回填类别/细分/颜色/厚度/季节/风格）
+    var recognizing by remember { mutableStateOf(false) }
+    var recognizeMessage by remember { mutableStateOf<String?>(null) }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -292,6 +296,52 @@ private fun EditClothingScreen(
             }
             genMessage?.let { msg ->
                 Text(msg, fontSize = 13.sp, color = TextSecondary)
+            }
+
+            // AI 智能识别：识别当前照片 → 自动回填类别/细分/颜色/厚度/季节/风格
+            Button(
+                onClick = {
+                    scope.launch {
+                        recognizing = true
+                        recognizeMessage = null
+                        val result = vm.recognizeClothing(currentPhoto)
+                        recognizing = false
+                        if (result != null) {
+                            category = result.category
+                            subtype = result.subtype
+                            color = result.color
+                            thickness = result.thickness
+                            isWarm = result.isWarm
+                            if (result.seasons.isNotEmpty()) {
+                                selectedSeasons = result.seasons.toSet()
+                            }
+                            if (result.styleTags.isNotEmpty()) {
+                                selectedStyles = result.styleTags.toSet()
+                            }
+                            recognizeMessage = "识别完成，已自动填入，可手动调整后保存"
+                        } else {
+                            recognizeMessage = "识别失败，请手动填写（或检查网络后重试）"
+                        }
+                    }
+                },
+                enabled = !recognizing,
+                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (recognizing) "AI 识别中…" else "AI 智能识别（自动填写下方信息）",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            recognizeMessage?.let { msg ->
+                Text(
+                    msg,
+                    fontSize = 13.sp,
+                    color = if (msg.startsWith("识别完成")) AccentSage else TextSecondary
+                )
             }
 
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) {

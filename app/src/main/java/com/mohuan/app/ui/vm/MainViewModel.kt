@@ -523,9 +523,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // 2. 后台调用混元 AI 增强：成功后替换为 AI 优化过的结果，失败保持规则结果
         //    注意：shuffle（刷新一批）时不走 AI 增强，避免 AI 校验把随机结果拉回固定排序
+        //    目标季节：今日推荐模式传 null（按气温），否则传当前选定季节，让 AI 校验季节合理性
         if (!shuffle && ruleResult.outfits.isNotEmpty()) {
+            val targetSeason = if (_isTodayRecommend.value) null else _currentSeason.value
             viewModelScope.launch {
-                val enhanced = outfitAi.enhance(_wardrobe.value, w, ruleResult.outfits)
+                val enhanced = outfitAi.enhance(_wardrobe.value, w, ruleResult.outfits, targetSeason)
                 if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
                     _recommendation.value = ruleResult.copy(outfits = enhanced)
                 }

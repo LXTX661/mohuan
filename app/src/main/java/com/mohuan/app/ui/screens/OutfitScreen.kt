@@ -183,7 +183,15 @@ fun OutfitScreen(
             }
         } else {
             item {
-                EmptyWardrobeCard(onAdd, wardrobe.isEmpty())
+                EmptyWardrobeCard(
+                    onAdd = onAdd,
+                    isReallyEmpty = wardrobe.isEmpty(),
+                    noMatchForSeason = !isToday && wardrobe.isNotEmpty()
+                )
+            }
+            // 空结果时也展示 tips（例如「衣橱中还没有适合夏季的衣物」），让用户知道原因
+            recommendation?.tips?.forEach { tip ->
+                item { TipRow(tip) }
             }
         }
     }
@@ -681,7 +689,7 @@ private fun TipRow(tip: String) {
 }
 
 @Composable
-private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean) {
+private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean, noMatchForSeason: Boolean = false) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -698,13 +706,21 @@ private fun EmptyWardrobeCard(onAdd: () -> Unit, isReallyEmpty: Boolean) {
             Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentSage, modifier = Modifier.size(52.dp))
             Spacer(Modifier.height(12.dp))
             Text(
-                if (isReallyEmpty) "衣橱还是空的" else "暂无推荐结果",
+                when {
+                    isReallyEmpty -> "衣橱还是空的"
+                    noMatchForSeason -> "这个季节暂无合适搭配"
+                    else -> "暂无推荐结果"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (isReallyEmpty) "先拍照录入衣物，再获取天气即可推荐穿搭" else "先获取天气，为你推荐穿搭",
+                when {
+                    isReallyEmpty -> "先拍照录入衣物，再获取天气即可推荐穿搭"
+                    noMatchForSeason -> "衣橱里没有该季节的衣物，可换个季节或先添加应季衣物"
+                    else -> "先获取天气，为你推荐穿搭"
+                },
                 color = TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
