@@ -273,7 +273,7 @@ private fun EditClothingScreen(
                     scope.launch {
                         generatingImages = true
                         genMessage = null
-                        val result = vm.generateClothingImages(currentPhoto, category, color, 3)
+                        val result = vm.generateClothingImages(currentPhoto, category, color, 3, subtype, thickness)
                         generatingImages = false
                         if (result.images.isNotEmpty()) {
                             generatedImages = result.images

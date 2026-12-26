@@ -43,11 +43,23 @@ class HunyuanImageGen {
     /**
      * 生成「同款衣物」美化图。
      *
+     * 美化目标（升级版）：
+     *  - 修复：去褶皱/折痕、补拍摄被遮挡遗漏的部位、去灰尘毛球污渍、扶正歪斜、提升质感清晰度
+     *  - 背景：换成干净纯白/浅色背景，光线均匀
+     *  - 红线：绝不改变衣物原本的颜色、款式、版型、材质、图案、纽扣/拉链/口袋等细节
+     *
+     * 实现要点：
+     *  - 用 skip_llm 模式自己写 recaption（生成描述），避免模型把「颜色款式不变」这条
+     *    核心要求改写弱化，确保修复指令被完整执行
+     *  - resize_max_pixels 提到 2K 档，尽量保留原图衣物细节
+     *
      * @param imagePath  原图本地路径（用户自拍）
      * @param category   衣物类别（用于美化指令）
      * @param color      衣物颜色
      * @param count      期望生成张数（1~4）
      * @param saveDir    生成的图片保存目录；为 null 时下载到系统临时目录
+     * @param subtype    细分类型（可选，如牛仔裤/羽绒服，用于更精准的指令）
+     * @param thickness  厚度（可选）
      * @return 成功返回生成的图片本地路径列表（已下载转存到本地）；失败返回空列表
      */
     suspend fun generate(
@@ -55,7 +67,9 @@ class HunyuanImageGen {
         category: String,
         color: String,
         count: Int = 3,
-        saveDir: File? = null
+        saveDir: File? = null,
+        subtype: String = "",
+        thickness: String = ""
     ): List<String> = withContext(Dispatchers.IO) {
         try {
             val file = File(imagePath)
@@ -68,19 +82,34 @@ class HunyuanImageGen {
             val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             val mime = mimeOf(imagePath)
 
-            // 生成指令：保留衣物的主体与颜色，做电商白底/干净背景美化
+            // 生成指令：强修复 + 严格保持颜色款式不变
             val colorText = if (color.isNotBlank() && color != "未识别") color else ""
-            val prompt = "请把参考图中的这件衣物，生成一张清晰的电商商品展示图：" +
-                "保留这件衣物的款式、${if (colorText.isNotBlank()) "颜色($colorText)、" else ""}材质与细节不变，" +
-                "去除杂乱背景，替换为简洁干净的浅色背景，光线均匀柔和，主体居中完整展示，写实摄影风格，高清。"
+            val itemDesc = buildString {
+                if (colorText.isNotBlank()) append(colorText)
+                if (subtype.isNotBlank() && subtype != "未细分") append(subtype)
+                append(category.ifBlank { "衣物" })
+            }
+            val prompt = "以参考图中的这件${itemDesc}为唯一主体，修复并美化它，生成一张高清的电商商品展示图。" +
+                "【必须修复】去除布料上的所有褶皱、折痕和压痕，让衣物平整挺括、自然垂顺；" +
+                "补全拍摄时被褶皱或角度遮挡、看不清的部位（如领口、袖口、门襟、下摆），使衣物轮廓完整；" +
+                "去除衣物表面的灰尘、毛球、污渍、头发和杂物；扶正歪斜的衣身，让衣物对称端正、平铺完整；" +
+                "增强面料质感的清晰度与细节（纹理、缝线、纽扣、拉链、口袋等清晰可见）。" +
+                "【背景】替换为简洁干净的纯白色背景，光线均匀柔和无杂物阴影，主体居中完整展示，写实商业摄影风格，高清。" +
+                "【绝对不可改变】这件衣物原本的颜色（${colorText.ifBlank { "保持原色" }}）、款式、版型剪裁、长度、面料材质、" +
+                "图案、纽扣数量与位置、拉链、口袋与缝线设计；只做修复级美化，不要重新设计衣物，" +
+                "不要改变款式，不要改颜色，不要增减任何配件或装饰，不要变成另一件衣服。"
 
+            // 请求体：skip_llm 模式，自己提供 recaption + 参考图序号，锁住「颜色款式不变」要求
             val body = JSONObject().apply {
                 put("model", "hy-image-v3.5")
                 put("task_type", "image2image")
                 // 带参考图必须用图片编辑类模式（single_non_local_edit = 参考生成/整图改写）
                 // 不能用 single_realistic（文生图专用，传图会报 generation_mode does not support image input）
                 put("generation_mode", "single_non_local_edit")
+                put("skip_llm", JSONObject().put("value", true))
+                put("resize_max_pixels", 4194304) // 2K 档，尽量保留原图细节
                 put("messages", JSONArray().apply {
+                    // 先给参考图（user 消息里只有 image_url，不带文字指令）
                     put(JSONObject().apply {
                         put("role", "user")
                         put("content", JSONArray().apply {
@@ -90,9 +119,22 @@ class HunyuanImageGen {
                                     put("url", "data:$mime;base64,$base64")
                                 })
                             })
+                        })
+                    })
+                    // 再用 assistant tool_calls 提供 recaption（跳过模型改写，直接锁住指令）
+                    put(JSONObject().apply {
+                        put("role", "assistant")
+                        put("tool_calls", JSONArray().apply {
                             put(JSONObject().apply {
-                                put("type", "text")
-                                put("text", prompt)
+                                put("id", "generate@call_0")
+                                put("type", "function")
+                                put("function", JSONObject().apply {
+                                    put("name", "generate")
+                                    put("arguments", JSONObject().apply {
+                                        put("recaption", prompt)
+                                        put("source_image_indices_list", JSONArray().put(0))
+                                    }.toString())
+                                })
                             })
                         })
                     })

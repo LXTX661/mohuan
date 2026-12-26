@@ -183,7 +183,7 @@ fun AddClothingScreen(
                         scope.launch {
                             generatingImages = true
                             genMessage = null
-                            val result = vm.generateClothingImages(path, category, color, 3)
+                            val result = vm.generateClothingImages(path, category, color, 3, subtype, thickness)
                             generatingImages = false
                             if (result.images.isNotEmpty()) {
                                 generatedImages = result.images

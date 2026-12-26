@@ -214,16 +214,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 用混元图生图生成「同款衣物」美化图（原图作为参考，生成更清晰好看的版本）。
      * 生成的图片会保存到衣橱照片目录；失败时返回空列表，并通过 [ImageGenResult.error] 透传真实原因。
+     * @param subtype 细分类型（可选，让修复指令更精准）
+     * @param thickness 厚度（可选）
      */
     suspend fun generateClothingImages(
         imagePath: String,
         category: String,
         color: String,
-        count: Int = 3
+        count: Int = 3,
+        subtype: String = "",
+        thickness: String = ""
     ): ImageGenResult {
         // 直接保存到衣橱照片目录，确保生成的图片与普通衣物照片一样被正确管理（同步/删除）
         val saveDir = java.io.File(getApplication<Application>().filesDir, "wardrobe_photos")
-        val images = imageGen.generate(imagePath, category, color, count, saveDir)
+        val images = imageGen.generate(imagePath, category, color, count, saveDir, subtype, thickness)
         return ImageGenResult(images, imageGen.lastError)
     }
 
