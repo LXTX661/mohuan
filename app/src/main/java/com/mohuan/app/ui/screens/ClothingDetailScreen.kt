@@ -269,13 +269,13 @@ private fun EditClothingScreen(
                     scope.launch {
                         generatingImages = true
                         genMessage = null
-                        val imgs = vm.generateClothingImages(currentPhoto, category, color, 3)
+                        val result = vm.generateClothingImages(currentPhoto, category, color, 3)
                         generatingImages = false
-                        if (imgs.isNotEmpty()) {
-                            generatedImages = imgs
+                        if (result.images.isNotEmpty()) {
+                            generatedImages = result.images
                             showImagePicker = true
                         } else {
-                            genMessage = "生成失败，请检查网络后重试（或确认已在 TokenHub 开通生图模型）"
+                            genMessage = result.error ?: "生成失败，请稍后重试"
                         }
                     }
                 },

@@ -120,19 +120,25 @@ class OutfitEngine {
         if (dresses.isNotEmpty()) {
             for (dress in dresses.take(3)) {
                 val shoe = pickShoes(shoes, condition, temp)
-                val out = pickOuterForTemp(outerwear, temp)
-                val acc = pickAccessory(accessories, condition, temp)
-                val score = scoreOutfit(listOfNotNull(dress, out, shoe, acc))
-                result.add(
-                    Outfit(
-                        name = "裙装方案",
-                        top = null, outerwear = out, bottom = null, dress = dress,
-                        shoes = shoe, accessory = acc,
-                        reason = layer.reason,
-                        tags = listOf("连衣裙", "优雅"),
-                        score = score
+                val outerCandidates: List<ClothingItem?> = if (temp >= 22) {
+                    listOf(null)
+                } else {
+                    outerwear.sortedByDescending { outerTempFit(it, temp) }.ifEmpty { listOf(null) }
+                }
+                for (out in outerCandidates) {
+                    val acc = pickAccessory(accessories, condition, temp)
+                    val score = scoreOutfit(listOfNotNull(dress, out, shoe, acc))
+                    result.add(
+                        Outfit(
+                            name = "裙装方案",
+                            top = null, outerwear = out, bottom = null, dress = dress,
+                            shoes = shoe, accessory = acc,
+                            reason = layer.reason,
+                            tags = listOf("连衣裙", "优雅"),
+                            score = score
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -153,6 +159,16 @@ class OutfitEngine {
             val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
             val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
 
+            // 外套候选：把所有「适合当前温度」的外套都纳入，每件都生成一套搭配，
+            // 避免「多件同类型外套（如两件羽绒服）只进一件」的遗漏。
+            // 温度舒适（>=22℃）时无需外套，仅按 1 件 null 处理（即不穿外套的方案）。
+            val outerCandidates: List<ClothingItem?> = if (temp >= 22) {
+                listOf(null)
+            } else {
+                val suitable = outerwear.sortedByDescending { outerTempFit(it, temp) }
+                if (suitable.isEmpty()) listOf(null) else suitable
+            }
+
             for (top in topPicks) {
                 for (bottom in bottomPicks) {
                     // 颜色协调过滤
@@ -162,35 +178,38 @@ class OutfitEngine {
                     val inner = if (layer.needLayering) {
                         pickInner(innerCandidates, top, temp)
                     } else null
-                    val out = pickOuterForTemp(outerwear, temp)
-                    val shoe = pickShoes(shoes, condition, temp)
-                    val acc = pickAccessory(accessories, condition, temp)
 
-                    val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
-                    val score = scoreOutfit(items)
+                    // 每件外套各生成一套搭配，让用户能看到不同外套的组合
+                    for (out in outerCandidates) {
+                        val shoe = pickShoes(shoes, condition, temp)
+                        val acc = pickAccessory(accessories, condition, temp)
 
-                    val name = when {
-                        layer.needLayering && inner != null -> "保暖叠穿"
-                        out != null -> "外套搭配"
-                        else -> if (score >= 70) "日常推荐" else "基础搭配"
-                    }
-                    val reason = buildReason(layer, inner, top, out, bottom)
+                        val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
+                        val score = scoreOutfit(items)
 
-                    result.add(
-                        Outfit(
-                            name = name,
-                            top = top,
-                            outerwear = out,
-                            bottom = bottom,
-                            dress = null,
-                            shoes = shoe,
-                            accessory = acc,
-                            reason = reason,
-                            tags = buildTags(top, bottom, inner),
-                            inner = inner,
-                            score = score
+                        val name = when {
+                            layer.needLayering && inner != null -> "保暖叠穿"
+                            out != null -> "外套搭配"
+                            else -> if (score >= 70) "日常推荐" else "基础搭配"
+                        }
+                        val reason = buildReason(layer, inner, top, out, bottom)
+
+                        result.add(
+                            Outfit(
+                                name = name,
+                                top = top,
+                                outerwear = out,
+                                bottom = bottom,
+                                dress = null,
+                                shoes = shoe,
+                                accessory = acc,
+                                reason = reason,
+                                tags = buildTags(top, bottom, inner),
+                                inner = inner,
+                                score = score
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -209,19 +228,19 @@ class OutfitEngine {
             ?: candidates.firstOrNull { it.id != top.id }
     }
 
-    /** 按温度选外套：冷优先保暖外套，暖可选薄外套或不穿 */
-    private fun pickOuterForTemp(outerwear: List<ClothingItem>, temp: Double): ClothingItem? {
-        if (outerwear.isEmpty()) return null
-        if (temp >= 22) return null // 温度舒适/炎热，无需外套
-        val sorted = outerwear.sortedBy { item ->
-            val warmBonus = if (item.isWarm) 0 else 1
-            when {
-                temp < 5 -> if (item.isWarm) 0 else 3
-                temp < 12 -> if (item.isWarm) 0 else 2
-                else -> warmBonus
-            }
+    /** 外套温度适配度：越保暖的外套在越冷的天气得分越高，用于给多件外套排序 */
+    private fun outerTempFit(item: ClothingItem, temp: Double): Int {
+        var score = 0
+        when (item.thickness) {
+            "薄" -> if (temp > 15) score += 3 else if (temp > 8) score += 1
+            "厚" -> if (temp < 8) score += 3 else if (temp < 15) score += 1
+            "加厚" -> if (temp < 5) score += 4 else if (temp < 10) score += 2
+            else -> score += 2
         }
-        return sorted.firstOrNull()
+        if (item.isWarm) {
+            score += if (temp < 10) 3 else 1
+        }
+        return score
     }
 
     /** 温度适配度：温度与衣物厚薄/保暖匹配则更高 */
@@ -323,6 +342,237 @@ class OutfitEngine {
         if (top.subtype.isNotBlank()) tags.add(top.subtype)
         if (bottom?.subtype?.isNotBlank() == true) tags.add(bottom.subtype)
         return tags.distinct()
+    }
+
+    /**
+     * 「指定一件衣服搭配」：用户选任意一件衣服，围绕它补齐上装/下装/鞋子等，
+     * 生成多套完整穿搭。选中的衣服固定作为其中的一个角色。
+     *
+     * @param anchor 用户选中的那件衣服
+     * @param wardrobe 衣橱全部衣物
+     * @param weather 当前天气
+     */
+    fun recommendForItem(
+        anchor: ClothingItem,
+        wardrobe: List<ClothingItem>,
+        weather: WeatherInfo
+    ): OutfitRecommendation {
+        val temp = weather.temperature
+        val condition = weather.condition
+        val layer = Layer.fromTemperature(temp)
+
+        val others = wardrobe.filter { it.id != anchor.id }
+        val tops = others.filter { it.category == ClothingCategory.TOP.label }
+        val outerwear = others.filter { it.category == ClothingCategory.OUTERWEAR.label }
+        val bottoms = others.filter { it.category == ClothingCategory.BOTTOM.label }
+        val dresses = others.filter { it.category == ClothingCategory.DRESS.label }
+        val shoes = others.filter { it.category == ClothingCategory.SHOES.label }
+        val accessories = others.filter { it.category == ClothingCategory.ACCESSORY.label }
+
+        val result = mutableListOf<Outfit>()
+        val anchorCategory = ClothingCategory.fromLabel(anchor.category)
+
+        when (anchorCategory) {
+            // 选中的是「上装」：固定为上装，补齐下装 + 鞋子（+ 外套）
+            ClothingCategory.TOP -> {
+                val isInner = anchor.subtype == ClothingSubtype.BASE_LAYER.label
+                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+                for (bottom in bottomPicks) {
+                    if (!colorHarmony(anchor.color, bottom.color)) continue
+                    val shoe = pickShoes(shoes, condition, temp)
+                    val outers = outerOptions(outerwear, temp)
+                    for (out in outers) {
+                        // 内搭型上装（保暖内搭）作主上装时，寒冷天搭配外套；否则直接作为上装
+                        val (top, inner) = if (isInner && layer.needLayering) {
+                            null to anchor
+                        } else {
+                            anchor to null
+                        }
+                        val items = listOfNotNull(inner, top, out, bottom, shoe)
+                        result.add(
+                            Outfit(
+                                name = if (out != null) "外套搭配" else "日常搭配",
+                                top = top, outerwear = out, bottom = bottom, dress = null,
+                                shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
+                                reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」为核心搭配",
+                                tags = buildTags(top ?: anchor, bottom, inner),
+                                inner = inner,
+                                score = scoreOutfit(items)
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 选中的是「外套」：固定为外套，补齐上装 + 下装 + 鞋子
+            ClothingCategory.OUTERWEAR -> {
+                val innerCandidates = tops.filter {
+                    it.subtype == ClothingSubtype.BASE_LAYER.label ||
+                        it.subtype == ClothingSubtype.SWEATSHIRT.label ||
+                        it.subtype == ClothingSubtype.T_SHIRT.label
+                }
+                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
+                    .ifEmpty { tops }
+                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                for (top in topPicks) {
+                    for (bottom in bottomPicks) {
+                        if (!colorHarmony(top.color, bottom.color)) continue
+                        val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
+                        val shoe = pickShoes(shoes, condition, temp)
+                        val items = listOfNotNull(inner, top, anchor, bottom, shoe)
+                        result.add(
+                            Outfit(
+                                name = "外套搭配",
+                                top = top, outerwear = anchor, bottom = bottom, dress = null,
+                                shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
+                                reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为外套",
+                                tags = buildTags(top, bottom, inner),
+                                inner = inner,
+                                score = scoreOutfit(items)
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 选中的是「下装」：固定为下装，补齐上装 + 鞋子（+ 外套）
+            ClothingCategory.BOTTOM -> {
+                val innerCandidates = tops.filter {
+                    it.subtype == ClothingSubtype.BASE_LAYER.label ||
+                        it.subtype == ClothingSubtype.SWEATSHIRT.label ||
+                        it.subtype == ClothingSubtype.T_SHIRT.label
+                }
+                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
+                    .ifEmpty { tops }
+                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+                for (top in topPicks) {
+                    if (!colorHarmony(top.color, anchor.color)) continue
+                    val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
+                    val shoe = pickShoes(shoes, condition, temp)
+                    val outers = outerOptions(outerwear, temp)
+                    for (out in outers) {
+                        val items = listOfNotNull(inner, top, out, anchor, shoe)
+                        result.add(
+                            Outfit(
+                                name = if (out != null) "外套搭配" else "日常搭配",
+                                top = top, outerwear = out, bottom = anchor, dress = null,
+                                shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
+                                reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为下装",
+                                tags = buildTags(top, anchor, inner),
+                                inner = inner,
+                                score = scoreOutfit(items)
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 选中的是「连衣裙」：固定为裙装，补齐鞋子（+ 外套）
+            ClothingCategory.DRESS -> {
+                val shoe = pickShoes(shoes, condition, temp)
+                val outers = outerOptions(outerwear, temp)
+                for (out in outers) {
+                    val items = listOfNotNull(anchor, out, shoe)
+                    result.add(
+                        Outfit(
+                            name = "裙装搭配",
+                            top = null, outerwear = out, bottom = null, dress = anchor,
+                            shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
+                            reason = "以你选的连衣裙为核心搭配",
+                            tags = listOf("连衣裙", anchor.color),
+                            score = scoreOutfit(items)
+                        )
+                    )
+                }
+            }
+
+            // 选中的是「鞋子」：固定为鞋子，补齐上装 + 下装（+ 外套）
+            ClothingCategory.SHOES -> {
+                val innerCandidates = tops.filter {
+                    it.subtype == ClothingSubtype.BASE_LAYER.label ||
+                        it.subtype == ClothingSubtype.SWEATSHIRT.label ||
+                        it.subtype == ClothingSubtype.T_SHIRT.label
+                }
+                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
+                    .ifEmpty { tops }
+                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                for (top in topPicks) {
+                    for (bottom in bottomPicks) {
+                        if (!colorHarmony(top.color, bottom.color)) continue
+                        val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
+                        val outers = outerOptions(outerwear, temp)
+                        for (out in outers) {
+                            val items = listOfNotNull(inner, top, out, bottom, anchor)
+                            result.add(
+                                Outfit(
+                                    name = if (out != null) "外套搭配" else "日常搭配",
+                                    top = top, outerwear = out, bottom = bottom, dress = null,
+                                    shoes = anchor, accessory = pickAccessory(accessories, condition, temp),
+                                    reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为鞋子",
+                                    tags = buildTags(top, bottom, inner),
+                                    inner = inner,
+                                    score = scoreOutfit(items)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 配饰或未知：作为点缀，补齐完整穿搭
+            else -> {
+                val innerCandidates = tops.filter {
+                    it.subtype == ClothingSubtype.BASE_LAYER.label ||
+                        it.subtype == ClothingSubtype.SWEATSHIRT.label ||
+                        it.subtype == ClothingSubtype.T_SHIRT.label
+                }
+                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
+                    .ifEmpty { tops }
+                val topPicks = outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
+                val bottomPicks = bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
+                for (top in topPicks) {
+                    for (bottom in bottomPicks) {
+                        if (!colorHarmony(top.color, bottom.color)) continue
+                        val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
+                        val outers = outerOptions(outerwear, temp)
+                        for (out in outers) {
+                            val items = listOfNotNull(inner, top, out, bottom, pickShoes(shoes, condition, temp), anchor)
+                            result.add(
+                                Outfit(
+                                    name = "配饰搭配",
+                                    top = top, outerwear = out, bottom = bottom, dress = null,
+                                    shoes = pickShoes(shoes, condition, temp),
+                                    accessory = anchor,
+                                    reason = "以你选的配饰为点缀",
+                                    tags = buildTags(top, bottom, inner),
+                                    inner = inner,
+                                    score = scoreOutfit(items)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val sorted = result.distinctBy { it.items.map { c -> c.id }.sorted() }
+            .sortedByDescending { it.score }
+        val tips = mutableListOf(
+            "已围绕你选的「${anchor.subtype.ifBlank { anchor.category }}」生成 ${sorted.size} 套搭配。",
+            "当前气温 ${temp.toInt()}℃，${layer.description}。"
+        )
+        if (sorted.isEmpty()) {
+            tips.add("衣橱中缺少能与之搭配的衣物，可在「衣橱缺口」里查看缺什么。")
+        }
+        return OutfitRecommendation(sorted, tips, weatherSummary(weather))
+    }
+
+    /** 外套选项：温度 >=22℃ 时返回 [null]（不穿外套），否则按适配度排序返回所有外套 */
+    private fun outerOptions(outerwear: List<ClothingItem>, temp: Double): List<ClothingItem?> {
+        if (temp >= 22) return listOf(null)
+        return outerwear.sortedByDescending { outerTempFit(it, temp) }.ifEmpty { listOf(null) }
     }
 
     private fun weatherSummary(weather: WeatherInfo): String =

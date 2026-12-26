@@ -14,7 +14,7 @@ object HunyuanConfig {
     const val IMAGE_BASE_URL = "https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/generation"
 
     /** API Key（TokenHub 控制台「API Key 管理」创建，sk- 开头） */
-    const val API_KEY = "sk-Za1JWrs4dCKjDLQFsxSNzFrTjyVJ7yGwOf0zjFVUSFjLj88t"
+    const val API_KEY = "sk-ZAA40HfYVP2LQ0xzywLZ5B6Hgeh3zVmubYc2bER8jP89locQ"
 
     /** 模型名称：Hy4.1 flash，轻量高效，适合高频日常场景，新用户有免费额度 */
     const val MODEL = "hy4-flash"

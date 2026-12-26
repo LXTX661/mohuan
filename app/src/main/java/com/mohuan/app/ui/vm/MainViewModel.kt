@@ -73,6 +73,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isTodayRecommend = MutableStateFlow(true)
     val isTodayRecommend: StateFlow<Boolean> = _isTodayRecommend.asStateFlow()
 
+    /** 「指定一件衣服搭配」的结果（用户选一件衣服，围绕它推荐上装/下装/鞋子） */
+    private val _anchorRecommendation = MutableStateFlow<OutfitRecommendation?>(null)
+    val anchorRecommendation: StateFlow<OutfitRecommendation?> = _anchorRecommendation.asStateFlow()
+
     // 登录状态（云端同步）
     private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
@@ -206,17 +210,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 用混元图生图生成「同款衣物」美化图（原图作为参考，生成更清晰好看的版本）。
-     * 生成的图片会保存到衣橱照片目录，返回本地路径列表；失败返回空列表。
+     * 生成的图片会保存到衣橱照片目录；失败时返回空列表，并通过 [ImageGenResult.error] 透传真实原因。
      */
     suspend fun generateClothingImages(
         imagePath: String,
         category: String,
         color: String,
         count: Int = 3
-    ): List<String> {
+    ): ImageGenResult {
         // 直接保存到衣橱照片目录，确保生成的图片与普通衣物照片一样被正确管理（同步/删除）
         val saveDir = java.io.File(getApplication<Application>().filesDir, "wardrobe_photos")
-        return imageGen.generate(imagePath, category, color, count, saveDir)
+        val images = imageGen.generate(imagePath, category, color, count, saveDir)
+        return ImageGenResult(images, imageGen.lastError)
     }
 
     fun updateItem(item: ClothingItem, withPhoto: Boolean = false) {
@@ -528,6 +533,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _gap.value = gapEngine.analyze(_wardrobe.value, _currentSeason.value)
     }
 
+    /**
+     * 「指定一件衣服搭配」：围绕用户选中的 [anchor] 衣服，生成完整穿搭（上装/下装/鞋子等）。
+     * 无需天气也可基于衣橱结构搭配；有天气时进一步按温度/降雨选外套与鞋子。
+     */
+    fun recommendForItem(anchor: ClothingItem) {
+        val w = _weather.value
+        val all = _wardrobe.value
+        viewModelScope.launch {
+            val result = if (w != null) {
+                outfitEngine.recommendForItem(anchor, all, w)
+            } else {
+                // 无天气数据：用默认 18℃ 兜底，仍能按衣橱结构搭配
+                val fallback = WeatherInfo(
+                    cityName = "未知", weatherDesc = "—",
+                    temperature = 18.0, feelsLike = 18.0,
+                    tempMin = 15.0, tempMax = 22.0, humidity = 50,
+                    precipProbability = 0, weatherCode = 0
+                )
+                outfitEngine.recommendForItem(anchor, all, fallback)
+            }
+            _anchorRecommendation.value = result
+        }
+    }
+
+    /** 清除「指定一件衣服搭配」的结果（关闭弹窗时调用） */
+    fun clearAnchorRecommendation() {
+        _anchorRecommendation.value = null
+    }
+
     fun clearError() { _error.value = null }
 
     private fun currentSeasonByDate(): Season {
@@ -540,3 +574,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 }
+
+/**
+ * 图生图美化结果：成功时 [images] 非空；失败时 [images] 为空、[error] 携带真实原因。
+ */
+data class ImageGenResult(
+    val images: List<String>,
+    val error: String? = null
+)

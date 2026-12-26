@@ -53,7 +53,10 @@ class HunyuanImageGen {
     ): List<String> = withContext(Dispatchers.IO) {
         try {
             val file = File(imagePath)
-            if (!file.exists()) return@withContext emptyList()
+            if (!file.exists()) {
+                lastError = "原图文件不存在，请重新拍照或选择图片"
+                return@withContext emptyList()
+            }
 
             val bytes = file.readBytes()
             val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -96,15 +99,49 @@ class HunyuanImageGen {
                 .build()
 
             val reply = client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                resp.body?.string() ?: return@withContext emptyList()
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    lastError = parseErrorMessage(text, resp.code)
+                    return@withContext emptyList()
+                }
+                text
             }
 
             // 解析返回的图片 URL 列表，下载转存到本地
             val urls = parseImageUrls(reply)
-            downloadImages(urls, count, saveDir)
+            if (urls.isEmpty()) {
+                lastError = "生图接口未返回图片，可能额度已用尽或参数有误"
+            }
+            val result = downloadImages(urls, count, saveDir)
+            if (result.isEmpty() && urls.isNotEmpty()) {
+                lastError = "图片生成成功但下载失败，请检查网络后重试"
+            }
+            result
         } catch (e: Exception) {
+            lastError = "网络请求失败：${e.message ?: "未知错误"}"
             emptyList()
+        }
+    }
+
+    /** 最近一次失败的真实原因（供 UI 透传给用户） */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** 从非 2xx 响应里解析出人类可读的错误原因 */
+    private fun parseErrorMessage(text: String, code: Int): String {
+        return try {
+            val json = JSONObject(text)
+            val err = json.optJSONObject("error")
+            val zh = err?.optString("message_zh", "")
+            val en = err?.optString("message", "")
+            when {
+                zh.isNotBlank() -> zh
+                en.isNotBlank() -> en
+                else -> "服务返回错误（HTTP $code）"
+            }
+        } catch (e: Exception) {
+            "服务返回错误（HTTP $code）"
         }
     }
 

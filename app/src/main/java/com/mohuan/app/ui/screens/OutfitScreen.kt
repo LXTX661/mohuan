@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,7 +50,9 @@ fun OutfitScreen(
     val season by vm.currentSeason.collectAsState()
     val wardrobe by vm.wardrobe.collectAsState()
     val isToday by vm.isTodayRecommend.collectAsState()
+    val anchorRecommendation by vm.anchorRecommendation.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
+    var showAnchorPicker by remember { mutableStateOf(false) }
 
     if (showCityDialog) {
         CityInputDialog(
@@ -64,6 +67,17 @@ fun OutfitScreen(
                 vm.refreshByCityGeo(pureName, geo.latitude, geo.longitude)
             },
             onDismiss = { showCityDialog = false }
+        )
+    }
+
+    if (showAnchorPicker) {
+        AnchorPickerDialog(
+            wardrobe = wardrobe,
+            onSelect = { item ->
+                showAnchorPicker = false
+                vm.recommendForItem(item)
+            },
+            onDismiss = { showAnchorPicker = false }
         )
     }
 
@@ -85,6 +99,25 @@ fun OutfitScreen(
 
         item {
             SeasonSelector(season, isToday) { vm.selectSeasonOrToday(it) }
+        }
+
+        item {
+            AnchorPickCard(
+                enabled = wardrobe.isNotEmpty(),
+                onClick = { showAnchorPicker = true }
+            )
+        }
+
+        if (anchorRecommendation != null) {
+            item {
+                SectionTitle("为你选的衣服搭配 · 共 ${anchorRecommendation!!.outfits.size} 套")
+            }
+            items(anchorRecommendation!!.outfits) { outfit ->
+                OutfitCard(outfit)
+            }
+            anchorRecommendation!!.tips.forEach { tip ->
+                item { TipRow(tip) }
+            }
         }
 
         if (recommendation != null && recommendation!!.outfits.isNotEmpty()) {
@@ -311,6 +344,110 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
             }
         }
     }
+}
+
+@Composable
+private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = WarmCard),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(AccentSage.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentSage, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("选一件衣服来搭配", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    if (enabled) "点这里，选任意一件衣服，我帮你配齐上装、下装和鞋子" else "先添加衣物后才能使用",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/**
+ * 选衣弹窗：展示衣橱里所有衣物，用户点选一件，围绕它生成搭配。
+ */
+@Composable
+private fun AnchorPickerDialog(
+    wardrobe: List<ClothingItem>,
+    onSelect: (ClothingItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选一件衣服来搭配") },
+        text = {
+            if (wardrobe.isEmpty()) {
+                Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(wardrobe) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(item) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = item.photoPath,
+                                contentDescription = item.category,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(WarmBeige, RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    listOfNotNull(item.subtype.ifBlank { item.category }, item.color)
+                                        .joinToString(" · "),
+                                    fontSize = 14.sp,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    item.category,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = DividerColor, thickness = 0.5.dp)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @Composable
