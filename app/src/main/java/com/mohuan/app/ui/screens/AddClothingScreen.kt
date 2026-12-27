@@ -186,22 +186,20 @@ fun AddClothingScreen(
                         scope.launch {
                             generatingImages = true
                             genMessage = null
-                            // 若还没做过 AI 识别（类别仍是默认的「上装」），先用图片识别拿到真实的类别/颜色/细分，
-                            // 避免把鞋子当成上装去美化（否则美化出的会是一件上衣）
-                            if (!recognized) {
-                                genMessage = "先识别一下是什么衣物…"
-                                val rec = vm.recognizeClothing(path)
-                                if (rec != null) {
-                                    category = rec.category
-                                    subtype = rec.subtype
-                                    color = rec.color
-                                    thickness = rec.thickness
-                                    isWarm = rec.isWarm
-                                    if (rec.seasons.isNotEmpty()) selectedSeasons = rec.seasons.toSet()
-                                    if (rec.styleTags.isNotEmpty()) selectedStyles = rec.styleTags.toSet()
-                                    recognized = true
-                                    recognizeMessage = "识别完成，已自动填入，可手动调整后保存"
-                                }
+                            // 美化前先做一次图片识别，拿到「照片里真实是什么品类」再美化，
+                            // 避免按错存的类别（如把鞋存成了上装）去美化 → 结果变成一件上衣
+                            genMessage = "先识别一下是什么衣物…"
+                            val rec = vm.recognizeClothing(path)
+                            if (rec != null) {
+                                category = rec.category
+                                subtype = rec.subtype
+                                color = rec.color
+                                thickness = rec.thickness
+                                isWarm = rec.isWarm
+                                if (rec.seasons.isNotEmpty()) selectedSeasons = rec.seasons.toSet()
+                                if (rec.styleTags.isNotEmpty()) selectedStyles = rec.styleTags.toSet()
+                                recognized = true
+                                recognizeMessage = "识别完成，已自动填入，可手动调整后保存"
                             }
                             genMessage = null
                             val result = vm.generateClothingImages(path, category, color, 3, subtype, thickness)

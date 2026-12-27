@@ -293,6 +293,18 @@ private fun EditClothingScreen(
                     scope.launch {
                         generatingImages = true
                         genMessage = null
+                        // 美化前先做一次图片识别，拿到「照片里真实是什么品类」再美化，
+                        // 避免按错存的类别（如把鞋存成了上装）去美化 → 结果变成一件上衣
+                        val rec = vm.recognizeClothing(currentPhoto)
+                        if (rec != null) {
+                            category = rec.category
+                            subtype = rec.subtype
+                            color = rec.color
+                            thickness = rec.thickness
+                            isWarm = rec.isWarm
+                            if (rec.seasons.isNotEmpty()) selectedSeasons = rec.seasons.toSet()
+                            if (rec.styleTags.isNotEmpty()) selectedStyles = rec.styleTags.toSet()
+                        }
                         val result = vm.generateClothingImages(currentPhoto, category, color, 3, subtype, thickness)
                         generatingImages = false
                         if (result.images.isNotEmpty()) {
