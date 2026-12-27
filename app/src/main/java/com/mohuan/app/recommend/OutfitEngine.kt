@@ -120,6 +120,8 @@ class OutfitEngine {
     ): List<Outfit> {
         val result = mutableListOf<Outfit>()
         val rnd = kotlin.random.Random
+        // 本批搭配已用过的鞋 id：让不同搭配尽量配不同的鞋（多双鞋轮换），而不是全都配同一双
+        val usedShoeIds = mutableSetOf<Long>()
 
         // shuffle 模式下给每套的 score 加一个小幅随机抖动，让「刷新」后的排序/展示批次发生变化
         fun jitterScore(base: Int): Int =
@@ -129,7 +131,6 @@ class OutfitEngine {
         if (dresses.isNotEmpty()) {
             val dressList = if (shuffle) dresses.shuffled() else dresses
             for (dress in dressList.take(3)) {
-                val shoe = pickShoes(shoes, condition, temp)
                 val outerCandidates: List<ClothingItem?> = if (temp >= 22) {
                     listOf(null)
                 } else {
@@ -137,6 +138,10 @@ class OutfitEngine {
                     if (shuffle) sortedOuter.shuffled() else sortedOuter
                 }.ifEmpty { listOf(null) }
                 for (out in outerCandidates) {
+                    val dressColors = listOfNotNull(dress.color, out?.color)
+                    val dressStyles = listOfNotNull(dress.styleTags, out?.styleTags)
+                        .flatMap { it.split(",").map { s -> s.trim() }.filter { s -> s.isNotBlank() } }
+                    val shoe = pickShoesFor(shoes, condition, temp, dressColors, dressStyles, usedShoeIds)
                     val acc = pickAccessory(accessories, condition, temp)
                     val score = jitterScore(scoreOutfit(listOfNotNull(dress, out, shoe, acc)))
                     result.add(
@@ -200,7 +205,11 @@ class OutfitEngine {
 
                     // 每件外套各生成一套搭配，让用户能看到不同外套的组合
                     for (out in outerCandidates) {
-                        val shoe = pickShoes(shoes, condition, temp)
+                        // 鞋：在一套搭配的上下装/外套之间轮换不同鞋（多双鞋时），并考虑配色/风格协调
+                        val outfitColors = listOfNotNull(top.color, bottom.color, out?.color, inner?.color)
+                        val outfitStyles = listOfNotNull(top.styleTags, bottom.styleTags, out?.styleTags, inner?.styleTags)
+                            .flatMap { it.split(",").map { s -> s.trim() }.filter { s -> s.isNotBlank() } }
+                        val shoe = pickShoesFor(shoes, condition, temp, outfitColors, outfitStyles, usedShoeIds)
                         val acc = pickAccessory(accessories, condition, temp)
 
                         val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
@@ -471,6 +480,49 @@ class OutfitEngine {
         return list.sortedByDescending { tempFit(it, temp) }.firstOrNull()
     }
 
+    /**
+     * 为一套搭配挑鞋（支持「多双鞋轮换 + 配色/风格协调」）：
+     *  - 先给每双鞋打分：天气/温度适配 + 与这套搭配（上衣/下装/外套）的配色呼应 + 风格一致
+     *  - 若这次还没有被用过的鞋，优先从「未用过」的鞋里挑最高分 → 让不同的搭配配不同的鞋
+     *  - 当全部鞋都已用过一轮，清空记录重新循环（避免多套只配同一双）
+     * @param usedShoeIds 已在本批搭配中用过的鞋 id（会被本函数修改）
+     */
+    private fun pickShoesFor(
+        list: List<ClothingItem>,
+        condition: WeatherCondition,
+        temp: Double,
+        outfitColors: List<String>,
+        outfitStyles: List<String>,
+        usedShoeIds: MutableSet<Long>
+    ): ClothingItem? {
+        if (list.isEmpty()) return null
+        // 全部鞋都用过一轮 → 重置，重新开始分配（多双循环使用）
+        if (usedShoeIds.size >= list.size) usedShoeIds.clear()
+
+        fun scoreShoe(s: ClothingItem): Int {
+            var sc = 10
+            sc += tempFit(s, temp)
+            if (condition.isRainy || condition.isSnowy) {
+                if (s.isWaterproof) sc += 5
+            }
+            // 配色呼应：鞋色是中性色，或与身上某件同色/邻近色 → 加分
+            val shoeColor = s.color
+            if (shoeColor in neutralColors) sc += 4
+            else if (outfitColors.any { colorHarmony(it, shoeColor) && it == shoeColor }) sc += 3
+            else if (outfitColors.any { "$it|$shoeColor" in analogousPairs || "$shoeColor|$it" in analogousPairs }) sc += 2
+            // 风格一致
+            val shoeStyles = s.styleTags.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            if (shoeStyles.any { it in outfitStyles }) sc += 3
+            return sc
+        }
+
+        val unused = list.filter { it.id !in usedShoeIds }
+        val pool = if (unused.isNotEmpty()) unused else list
+        val chosen = pool.sortedByDescending { scoreShoe(it) }.firstOrNull() ?: return null
+        usedShoeIds.add(chosen.id)
+        return chosen
+    }
+
     private fun pickAccessory(list: List<ClothingItem>, condition: WeatherCondition, temp: Double): ClothingItem? {
         if (list.isEmpty()) return null
         // 冷天优先围巾/手套，雨天优先帽子
@@ -546,6 +598,10 @@ class OutfitEngine {
 
         val result = mutableListOf<Outfit>()
         val anchorCategory = ClothingCategory.fromLabel(anchor.category)
+        // 本批搭配已用过的鞋 id：多双鞋时让不同搭配轮换着配鞋
+        val usedShoeIds = mutableSetOf<Long>()
+        fun stylesOf(vararg items: ClothingItem?): List<String> =
+            items.filterNotNull().flatMap { it.styleTags.split(",").map { s -> s.trim() }.filter { s -> s.isNotBlank() } }
 
         when (anchorCategory) {
             // 选中的是「上装」：固定为上装，补齐下装 + 鞋子（+ 外套）
@@ -554,7 +610,6 @@ class OutfitEngine {
                 val bottomPicks = if (shuffle) bottoms.take(4) else bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
                 for (bottom in bottomPicks) {
                     if (!colorHarmony(anchor.color, bottom.color)) continue
-                    val shoe = pickShoes(shoes, condition, temp)
                     val outers = outerOptions(outerwear, temp, shuffle)
                     for (out in outers) {
                         // 内搭型上装（保暖内搭）作主上装时，寒冷天搭配外套；否则直接作为上装
@@ -563,6 +618,11 @@ class OutfitEngine {
                         } else {
                             anchor to null
                         }
+                        val shoe = pickShoesFor(
+                            shoes, condition, temp,
+                            listOfNotNull(bottom.color, out?.color, anchor.color),
+                            stylesOf(bottom, out, anchor), usedShoeIds
+                        )
                         val items = listOfNotNull(inner, top, out, bottom, shoe)
                         result.add(
                             Outfit(
@@ -594,7 +654,11 @@ class OutfitEngine {
                     for (bottom in bottomPicks) {
                         if (!colorHarmony(top.color, bottom.color)) continue
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
-                        val shoe = pickShoes(shoes, condition, temp)
+                        val shoe = pickShoesFor(
+                            shoes, condition, temp,
+                            listOfNotNull(top.color, anchor.color, bottom.color),
+                            stylesOf(top, anchor, bottom, inner), usedShoeIds
+                        )
                         val items = listOfNotNull(inner, top, anchor, bottom, shoe)
                         result.add(
                             Outfit(
@@ -624,9 +688,13 @@ class OutfitEngine {
                 for (top in topPicks) {
                     if (!colorHarmony(top.color, anchor.color)) continue
                     val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
-                    val shoe = pickShoes(shoes, condition, temp)
                     val outers = outerOptions(outerwear, temp, shuffle)
                     for (out in outers) {
+                        val shoe = pickShoesFor(
+                            shoes, condition, temp,
+                            listOfNotNull(top.color, anchor.color, out?.color),
+                            stylesOf(top, anchor, out, inner), usedShoeIds
+                        )
                         val items = listOfNotNull(inner, top, out, anchor, shoe)
                         result.add(
                             Outfit(
@@ -645,9 +713,13 @@ class OutfitEngine {
 
             // 选中的是「连衣裙」：固定为裙装，补齐鞋子（+ 外套）
             ClothingCategory.DRESS -> {
-                val shoe = pickShoes(shoes, condition, temp)
                 val outers = outerOptions(outerwear, temp, shuffle)
                 for (out in outers) {
+                    val shoe = pickShoesFor(
+                        shoes, condition, temp,
+                        listOfNotNull(anchor.color, out?.color),
+                        stylesOf(anchor, out), usedShoeIds
+                    )
                     val items = listOfNotNull(anchor, out, shoe)
                     result.add(
                         Outfit(
@@ -713,12 +785,17 @@ class OutfitEngine {
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                         val outers = outerOptions(outerwear, temp, shuffle)
                         for (out in outers) {
-                            val items = listOfNotNull(inner, top, out, bottom, pickShoes(shoes, condition, temp), anchor)
+                            val shoe = pickShoesFor(
+                                shoes, condition, temp,
+                                listOfNotNull(top.color, bottom.color, out?.color),
+                                stylesOf(top, bottom, out, inner), usedShoeIds
+                            )
+                            val items = listOfNotNull(inner, top, out, bottom, shoe, anchor)
                             result.add(
                                 Outfit(
                                     name = "配饰搭配",
                                     top = top, outerwear = out, bottom = bottom, dress = null,
-                                    shoes = pickShoes(shoes, condition, temp),
+                                    shoes = shoe,
                                     accessory = anchor,
                                     reason = "以你选的配饰为点缀",
                                     tags = buildTags(top, bottom, inner),
