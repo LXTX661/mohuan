@@ -585,11 +585,52 @@ private fun AnchorPickerDialog(
     var query by remember { mutableStateOf("") }
 
     val kw = query.trim()
+    // 类型/品类近义词表：用户输入口语词（如「毛衣」「羽绒」「裤子」「鞋」）也能命中对应的类型/类别
+    val typeSynonyms = mapOf(
+        // —— 上装 ——
+        "毛衣" to listOf("毛衣", "针织衫", "针织"), "针织" to listOf("针织衫", "针织", "毛衣"),
+        "卫衣" to listOf("卫衣"), "t恤" to listOf("T恤", "长袖T恤", "T恤"),
+        "衬衫" to listOf("衬衫", "Polo衫", "Polo"), "polo" to listOf("Polo衫", "Polo", "衬衫"),
+        "长袖" to listOf("长袖T恤", "长袖"), "短袖" to listOf("短袖", "T恤"),
+        "背心" to listOf("背心"), "马甲" to listOf("马甲", "羽绒马甲"),
+        "内搭" to listOf("保暖内搭", "内搭", "打底"),
+        // —— 外套 ——
+        "羽绒" to listOf("羽绒服", "羽绒"), "棉服" to listOf("棉服"), "大衣" to listOf("呢大衣", "大衣"),
+        "风衣" to listOf("风衣"), "夹克" to listOf("夹克"), "西装" to listOf("西装外套", "西装"),
+        "牛仔" to listOf("牛仔外套", "牛仔裤", "牛仔"), "开衫" to listOf("针织开衫", "开衫"),
+        "外套" to listOf("外套"),
+        // —— 下装 ——
+        "牛仔裤" to listOf("牛仔裤"), "休闲裤" to listOf("休闲裤", "休闲"),
+        "卫裤" to listOf("卫裤", "运动裤"), "运动裤" to listOf("运动裤", "卫裤"),
+        "西裤" to listOf("西裤", "休闲裤"), "工装" to listOf("工装裤", "工装"),
+        "短裤" to listOf("短裤"), "裙子" to listOf("半身裙", "长裙", "短裙", "裙"),
+        "裤" to listOf("牛仔裤", "休闲裤", "卫裤", "西裤", "运动裤", "工装裤", "短裤", "裤"),
+        // —— 连衣裙 ——
+        "连衣裙" to listOf("长裙", "短裙", "连衣裙", "裙"), "长裙" to listOf("长裙", "连衣裙"),
+        "短裙" to listOf("短裙", "连衣裙"),
+        // —— 鞋子 ——
+        "鞋" to listOf("运动鞋", "皮鞋", "靴子", "休闲鞋", "凉鞋", "拖鞋", "鞋"),
+        "运动鞋" to listOf("运动鞋"), "皮鞋" to listOf("皮鞋"), "靴子" to listOf("靴子", "靴"),
+        "靴" to listOf("靴子", "靴"), "休闲鞋" to listOf("休闲鞋"), "凉鞋" to listOf("凉鞋", "拖鞋"),
+        "拖鞋" to listOf("拖鞋", "凉鞋"),
+        // —— 配饰 ——
+        "围巾" to listOf("围巾"), "帽子" to listOf("帽子", "帽"), "包" to listOf("包"),
+        "手套" to listOf("手套"), "配饰" to listOf("配饰"),
+    )
+    // 把搜索词展开成「原文 + 近义词」列表；先做整词查表，再按包含匹配补全（如「我要找毛衣」→ 含「毛衣」）
+    val terms = mutableListOf(kw)
+    if (kw.isNotBlank()) {
+        typeSynonyms[kw]?.let { terms.addAll(it) }
+        typeSynonyms.forEach { (key, vals) ->
+            if (kw.contains(key, ignoreCase = true)) terms.addAll(vals)
+        }
+    }
     val filtered = wardrobe.filter { item ->
         val seasonOk = filterSeason == null || Season.matches(item.season, filterSeason!!)
-        val kwOk = kw.isBlank() || listOf(
+        val hay = listOf(
             item.color, item.styleTags, item.subtype, item.category, item.note
-        ).any { it.contains(kw, ignoreCase = true) }
+        ).joinToString(" ")
+        val kwOk = kw.isBlank() || terms.any { t -> t.isNotBlank() && hay.contains(t, ignoreCase = true) }
         seasonOk && kwOk
     }
 
@@ -605,7 +646,7 @@ private fun AnchorPickerDialog(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("搜颜色/风格，如 蓝色、休闲", fontSize = 13.sp) },
+                        placeholder = { Text("搜类型/颜色/风格，如 毛衣、蓝色、休闲", fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         trailingIcon = {
                             if (query.isNotBlank()) {
