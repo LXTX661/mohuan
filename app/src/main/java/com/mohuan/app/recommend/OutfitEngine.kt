@@ -79,8 +79,18 @@ class OutfitEngine {
         val outerwear = available.filter { it.category == ClothingCategory.OUTERWEAR.label }
         val bottoms = available.filter { it.category == ClothingCategory.BOTTOM.label }
         val dresses = available.filter { it.category == ClothingCategory.DRESS.label }
-        val shoes = available.filter { it.category == ClothingCategory.SHOES.label }
         val accessories = available.filter { it.category == ClothingCategory.ACCESSORY.label }
+
+        // 鞋子的季节/温度过滤：按「当前气温 + 所在季节」判断这双鞋现在能不能穿。
+        // 例：商丘 12 月（冬季/当前气温低）时，只留「冬季 / 春秋冬 / 同季」的鞋，
+        //     纯夏季的凉鞋/拖鞋不该出现在推荐里（用户明确要求）。
+        val rawShoes = available.filter { it.category == ClothingCategory.SHOES.label }
+        val contextSeason = if (todayMode) inferSeasonFromWeather(weather) else season
+        val filteredShoes = rawShoes.filter { shoeSeasonOk(it, temp, contextSeason) }
+        if (rawShoes.isNotEmpty() && filteredShoes.isEmpty()) {
+            tips.add("当前${contextSeason.label}气温下，衣橱里没有适合当季穿的鞋，建议补充应季鞋款。")
+        }
+        val shoes = filteredShoes
 
         // 4. 天气特判
         if (condition.isRainy) {
@@ -283,6 +293,70 @@ class OutfitEngine {
             Season.SPRING, Season.AUTUMN -> item.thickness != "加厚" && !item.isWarm
             else -> true // 冬季、四季通用等
         }
+    }
+
+    /**
+     * 由天气（气温）推断「当前属于哪个季节」，与衣橱界面「按气温+日期判断季节」保持一致。
+     * 仅用于鞋子等需要按当季过滤的场景（今日推荐模式没有显式季节参数）。
+     */
+    private fun inferSeasonFromWeather(weather: WeatherInfo): Season {
+        val t = weather.temperature
+        val month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
+        val dateSeason = when (month) {
+            3, 4, 5 -> Season.SPRING
+            6, 7, 8 -> Season.SUMMER
+            9, 10, 11 -> Season.AUTUMN
+            else -> Season.WINTER
+        }
+        // 极端温度优先（≥28℃ 夏；≤4℃ 冬），舒适区间按日期判断
+        return when {
+            t >= 28.0 -> Season.SUMMER
+            t <= 4.0 -> Season.WINTER
+            t >= 22.0 -> if (dateSeason == Season.AUTUMN) Season.AUTUMN else Season.SPRING
+            t >= 12.0 -> if (dateSeason == Season.SUMMER) Season.SUMMER else dateSeason
+            else -> if (dateSeason == Season.SUMMER) Season.SUMMER else Season.WINTER
+        }
+    }
+
+    /**
+     * 鞋子当季可用性：一双鞋的「季节标签」是否包含当前季节。
+     *
+     * 规则（用户要求）：
+     *  - 季节为「四季通用」（含全部四季）→ 永远可用
+     *  - 鞋子的季节包含当前季节 → 可用（如 冬季、春秋冬 在冬季可用；夏季 在夏季可用）
+     *  - 鞋子是纯夏季（如凉鞋、拖鞋，标「夏季」）→ 只在夏季/>28℃ 可用，其他季节剔除
+     *  - 鞋子是纯春秋（标「春季」「秋季」不含冬）→ 冬季/低温（<10℃）剔除
+     *  - 兜底（无法判断季节）：夏季则要求长袖/非凉鞋类（按 subtype 排除凉鞋/拖鞋）
+     *
+     * @param temp 当前气温
+     * @param season 当前季节（由气温/日期推断或用户所选）
+     */
+    private fun shoeSeasonOk(shoe: ClothingItem, temp: Double, season: Season): Boolean {
+        val seasons = shoe.season.split(",", "，").map { it.trim() }.filter { it.isNotBlank() }
+        // 四季通用 / 无季节信息：允许（仅极端情况用 subtype 兜底）
+        val allSeason = seasons.isEmpty() || seasons.any { it == Season.ALL_SEASON.label || it == "四季" }
+        if (allSeason) {
+            // 极热天仍排除凉鞋以外的？不处理；凉鞋标了夏季会被下面分支排除
+            return true
+        }
+        val s = seasons.mapNotNull { Season.fromLabel(it) }
+        val hasCurrent = s.any { it == season }
+        // 纯夏季鞋（含凉鞋/拖鞋）只在夏季且温度够热时才穿
+        val isSummerShoe = shoe.subtype.contains("凉鞋") || shoe.subtype.contains("拖鞋") ||
+            (s.isNotEmpty() && s.all { it == Season.SUMMER })
+        if (isSummerShoe) {
+            return season == Season.SUMMER && temp >= 24.0
+        }
+        if (hasCurrent) return true
+        // 不含当前季节：冬季/低温时，不含冬季的春秋鞋（如单鞋、帆布鞋）也剔除
+        if (season == Season.WINTER || temp < 10.0) {
+            return s.any { it == Season.WINTER }
+        }
+        // 其他季节：只要不是「纯夏季」的鞋，春秋鞋/四季鞋都可用；纯冬季鞋（雪地靴等）在夏季剔除
+        if (season == Season.SUMMER) {
+            return s.any { it == Season.SUMMER } || s.any { it == Season.SPRING || it == Season.AUTUMN }
+        }
+        return true
     }
 
     /** 温度适配度：温度与衣物厚薄/保暖匹配则更高 */
@@ -593,7 +667,9 @@ class OutfitEngine {
         val outerwear = others.filter { it.category == ClothingCategory.OUTERWEAR.label }.let { if (shuffle) it.shuffled() else it }
         val bottoms = others.filter { it.category == ClothingCategory.BOTTOM.label }.let { if (shuffle) it.shuffled() else it }
         val dresses = others.filter { it.category == ClothingCategory.DRESS.label }
+        // 鞋子同样按当前季节/气温过滤（圆领：夏季鞋在冬天不会出现）
         val shoes = others.filter { it.category == ClothingCategory.SHOES.label }
+            .filter { shoeSeasonOk(it, temp, inferSeasonFromWeather(weather)) }
         val accessories = others.filter { it.category == ClothingCategory.ACCESSORY.label }
 
         val result = mutableListOf<Outfit>()
