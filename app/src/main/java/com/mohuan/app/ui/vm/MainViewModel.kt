@@ -653,57 +653,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 主界面「场景搜索」：用户输入 要去哪/要干嘛 → 从当前候选搭配里筛选合适搭配。
-     * 流程：先用规则引擎拿候选 → AI(视觉) 按场景挑选排序 → 失败则本地关键词兜底。
+     *
+     * 支持两类输入：
+     *  - 动作/场景：「我要去上班」「去旅游」「周末逛街」→ 按场景/风格/习惯挑搭配
+     *  - 目的地：「我要去三亚」「去海南」「去福州」→ 查该地实时气温，按当地天气挑搭配
+     *
+     * 流程：解析目的地/动作 → 取目的地天气（若有）→ 规则引擎拿候选
+     *      → 本地立刻兜底出结果（AI 不可用时也能用）→ AI(视觉) 按场景精选替换。
      */
     fun searchByScenario(query: String) {
         val q = query.trim()
         _scenarioQuery.value = q
         if (q.isBlank()) {
             _scenarioRecommendation.value = null
+            _scenarioLoading.value = false
             return
         }
-        // 无天气数据时用默认 18℃ 兜底，保证场景搜索仍可用
-        val w = _weather.value ?: WeatherInfo(
+
+        val localW = _weather.value ?: WeatherInfo(
             cityName = "未知", weatherDesc = "—",
             temperature = 18.0, feelsLike = 18.0,
             tempMin = 15.0, tempMax = 22.0, humidity = 50,
             precipProbability = 0, weatherCode = 0
         )
         val all = _wardrobe.value
-
-        // 1. 规则引擎拿候选（不 shuffle，展示能用的整套候选）
-        val base = run {
-            val r = if (_isTodayRecommend.value) outfitEngine.recommendToday(all, w)
-            else outfitEngine.recommend(all, w, _currentSeason.value)
-            r.outfits
-        }
-        if (base.isEmpty()) {
+        if (all.isEmpty()) {
             _scenarioRecommendation.value = OutfitRecommendation(
                 outfits = emptyList(),
-                tips = listOf("当前没有可选的搭配，可先添加衣物或换个季节看看。"),
+                tips = listOf("衣橱还是空的，先添加衣物再搜索。"),
                 weatherSummary = ""
             )
             return
         }
 
-        // 2. 本地关键词兜底候选（先立即可用，AI 回来再替换）
-        val localHits = localScenarioMatch(base, q)
-        _scenarioRecommendation.value = OutfitRecommendation(
-            outfits = localHits,
-            tips = buildScenarioTips(q, localHits.size, fromAi = false),
-            weatherSummary = ""
-        )
-
-        // 3. 后台调用 AI（视觉）按场景精选排序
         _scenarioLoading.value = true
-        val targetSeason = if (_isTodayRecommend.value) null else _currentSeason.value
         viewModelScope.launch {
             try {
-                val aiHits = outfitAi.filterByScenario(all, w, base, q, targetSeason)
+                // 1. 解析目的地（如「我要去三亚」）→ 取目的地天气；解析动作/场景词
+                val dest = parseDestination(q)
+                var searchW = localW
+                var destName = ""
+                if (dest != null) {
+                    val geo = runCatching { weatherService.searchCity(dest) }.getOrNull()?.firstOrNull()
+                    if (geo != null) {
+                        val pureName = geo.cityName.split(Regex("\\s+")).first()
+                        weatherService.getWeatherByLocation(geo.latitude, geo.longitude, pureName)
+                            .onSuccess { searchW = it; destName = pureName }
+                    }
+                }
+
+                // 2. 规则引擎按「目的地天气（或本地天气）」拿候选
+                //    今日推荐模式本来就不锁季节；指定季节时用目的地/本地推断的季节
+                val baseSeason = if (destName.isNotBlank()) computeInferredSeason(searchW) else _currentSeason.value
+                val base = if (_isTodayRecommend.value) {
+                    outfitEngine.recommendToday(all, searchW).outfits
+                } else {
+                    outfitEngine.recommend(all, searchW, baseSeason).outfits
+                }
+                if (base.isEmpty()) {
+                    _scenarioRecommendation.value = OutfitRecommendation(
+                        outfits = emptyList(),
+                        tips = listOf(
+                            if (destName.isNotBlank()) "没有适合「$destName」（${searchW.temperature.toInt()}℃）的搭配，换个季节或添加衣物试试。"
+                            else "当前没有可选的搭配，可先添加衣物或换个季节看看。"
+                        ),
+                        weatherSummary = ""
+                    )
+                    return@launch
+                }
+
+                // 3. 本地语义兜底：立即出结果（AI 不可用/慢时也能用）
+                val localHits = localScenarioMatch(base, q, searchW, destName)
+                val tipsLocal = buildScenarioTips(q, localHits.size, fromAi = false, dest = destName, w = searchW)
+                _scenarioRecommendation.value = OutfitRecommendation(
+                    outfits = localHits,
+                    tips = tipsLocal,
+                    weatherSummary = ""
+                )
+                _scenarioLoading.value = false // 本地结果已出，取消按钮 loading（AI 在后台继续）
+
+                // 4. 后台调用 AI（视觉）按场景精选
+                val aiQuery = if (destName.isNotBlank()) "$q（目的地：$destName，当地气温 ${searchW.temperature.toInt()}℃，天气 ${searchW.weatherDesc}）" else q
+                val aiHits = outfitAi.filterByScenario(all, searchW, base, aiQuery, baseSeason.takeIf { !_isTodayRecommend.value && destName.isBlank() })
                 if (aiHits.isNotEmpty()) {
                     _scenarioRecommendation.value = OutfitRecommendation(
                         outfits = aiHits,
-                        tips = buildScenarioTips(q, aiHits.size, fromAi = true),
+                        tips = buildScenarioTips(q, aiHits.size, fromAi = true, dest = destName, w = searchW),
                         weatherSummary = ""
                     )
                 }
@@ -721,51 +756,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 本地关键词兜底：把场景词拆成关键词，匹配搭配的 scenes/style/reason/name/tags。
-     * 常见的场景词映射表让匹配更准。
+     * 从用户输入里解析「目的地城市名」：
+     * 「我要去三亚」「去海南」「去福州玩」「周末飞三亚」等 → 提取地名；识别不到返回 null。
      */
-    private fun localScenarioMatch(outfits: List<Outfit>, query: String): List<Outfit> {
+    private fun parseDestination(query: String): String? {
         val q = query.trim()
-        // 场景近义词表：输入词 → 可能出现在搭配里的场景/风格关键词
+        // 去掉常见动作/前缀词，取剩余部分作为候选地名
+        val prefixes = listOf(
+            "我要去", "我要到", "我要飞", "我想去", "我想去往", "想去", "想要去",
+            "去往", "前往", "飞往", "出发去", "准备去", "打算去", "周末去", "假期去",
+            "要去", "去", "到", "飞"
+        )
+        val suffixes = listOf("玩", "旅游", "旅行", "出差", "度假", "旅游玩", "逛逛", "看看", "一趟", "几天", "旅行玩", "工作", "上班")
+        var cand = q
+        for (p in prefixes) {
+            if (cand.startsWith(p) && cand.length > p.length) { cand = cand.removePrefix(p); break }
+        }
+        for (s in suffixes) {
+            if (cand.endsWith(s) && cand.length > s.length) { cand = cand.removeSuffix(s); break }
+        }
+        // 清理残留标点/空格
+        cand = cand.trim().trim('，', ',', '。', '！', '!', '？', '?', '的', ' ')
+        // 地名太短或太长都丢弃（如"上班"这类动作词不当地名）
+        if (cand.length < 2 || cand.length > 8) return null
+        // 常见非地名动作词排除
+        val actionWords = setOf("上班", "下班", "旅游", "旅行", "逛街", "约会", "面试", "运动", "健身", "聚会", "派对", "吃饭", "看展", "拍照", "运动健身")
+        if (cand in actionWords) return null
+        return if (cand.isNotBlank()) cand else null
+    }
+
+    /**
+     * 本地语义兜底：把用户输入拆成「动作词 + 风格/场景关键词」（内置同义词表），
+     * 匹配搭配的 style/scenes/reason/name/tags；若都是「目的地型」输入则按天气温度直接给候选。
+     */
+    private fun localScenarioMatch(outfits: List<Outfit>, query: String, w: WeatherInfo, dest: String): List<Outfit> {
+        val q = query.trim()
+        val terms = mutableListOf<String>()
+
+        // 同义词表：动作/场景 → 合适的风格关键词
         val synonyms = mapOf(
-            "上班" to listOf("通勤", "上班", "职场", "商务", "办公", "会议"),
-            "通勤" to listOf("通勤", "上班", "职场", "商务", "办公"),
-            "约会" to listOf("约会", "浪漫", "优雅", "甜美", "咖啡", "电影院"),
-            "面试" to listOf("面试", "商务", "正装", "正式", "职场"),
+            "上班" to listOf("通勤", "上班", "职场", "商务", "办公", "简约", "干练"),
+            "通勤" to listOf("通勤", "上班", "职场", "商务", "办公", "简约"),
+            "出差" to listOf("商务", "通勤", "职场", "正装", "干练"),
+            "约会" to listOf("约会", "浪漫", "优雅", "甜美", "休闲", "温柔"),
+            "面试" to listOf("面试", "商务", "正装", "正式", "职场", "简约"),
             "运动" to listOf("运动", "健身", "跑步", "活力", "户外", "休闲"),
             "健身" to listOf("运动", "健身", "跑步", "活力", "休闲"),
-            "逛街" to listOf("逛街", "购物", "休闲", "日常", "街头"),
-            "旅行" to listOf("旅行", "出游", "度假", "户外", "海边", "出行"),
-            "旅游" to listOf("旅行", "出游", "度假", "户外", "海边"),
-            "海边" to listOf("海边", "海滩", "度假", "清凉", "夏"),
-            "海滩" to listOf("海边", "海滩", "度假", "清凉", "夏"),
+            "逛街" to listOf("逛街", "购物", "休闲", "日常", "街头", "时尚"),
+            "吃饭" to listOf("休闲", "日常", "简约", "甜美"),
             "聚会" to listOf("聚会", "朋友", "派对", "休闲", "时尚", "潮流"),
             "派对" to listOf("聚会", "派对", "街头", "潮流", "时尚"),
             "校园" to listOf("校园", "学院", "学生", "日常"),
+            "上课" to listOf("校园", "学院", "学生", "日常", "休闲"),
             "婚礼" to listOf("婚礼", "正式", "优雅", "礼服"),
-            "电影" to listOf("电影院", "休闲", "约会", "日常"),
-            "购物" to listOf("购物", "逛街", "休闲", "日常"),
+            "看展" to listOf("简约", "文艺", "时尚", "通勤"),
+            "拍照" to listOf("时尚", "潮流", "街头", "甜美", "优雅"),
+            "旅游" to listOf("旅行", "出游", "度假", "户外", "休闲", "轻便"),
+            "旅行" to listOf("旅行", "出游", "度假", "户外", "休闲", "轻便"),
+            "玩" to listOf("休闲", "日常", "时尚", "舒适"),
+            "度假" to listOf("度假", "海边", "清凉", "休闲"),
+            "海边" to listOf("海边", "海滩", "度假", "清凉"),
+            "海滩" to listOf("海边", "海滩", "度假", "清凉"),
             "户外" to listOf("户外", "运动", "休闲", "旅行"),
+            "散步" to listOf("休闲", "日常", "舒适", "简约"),
         )
-        val terms = mutableListOf(q)
-        synonyms[q]?.let { terms.addAll(it) }
-        // 也按单字/子串匹配
-        return outfits.filter { o ->
-            val hay = buildString {
-                append(o.name).append(' ')
-                append(o.reason).append(' ')
-                append(o.style).append(' ')
-                o.scenes.forEach { append(it).append(' ') }
-                o.tags.forEach { append(it).append(' ') }
-            }
+        // 把 query 里出现的关键词展开成同义词，以及整句本身
+        terms.add(q)
+        synonyms.keys.forEach { k -> if (q.contains(k)) synonyms[k]?.let { terms.addAll(it) } }
+        // 目的地型输入：如「我要去三亚」，除了地名去匹配，还要按「当地气温」挑：这里先不强过滤温度，
+        // 而是在下面的 score 里用天气做加权（太厚/太薄的打分更低）。
+        val isDestQuery = dest.isNotBlank()
+
+        fun hayOf(o: Outfit): String = buildString {
+            append(o.name).append(' ')
+            append(o.reason).append(' ')
+            append(o.style).append(' ')
+            o.scenes.forEach { append(it).append(' ') }
+            o.tags.forEach { append(it).append(' ') }
+        }
+
+        // 1) 关键词命中（动作词）
+        val kwHits = outfits.filter { o ->
+            val hay = hayOf(o)
             terms.any { t -> t.isNotBlank() && hay.contains(t, ignoreCase = true) }
         }
+
+        // 2) 目的地型 / 关键词全无 → 按当地气温挑：从全部候选里按「厚度匹配天气」排序（不空手）
+        if (kwHits.isNotEmpty() && !isDestQuery) return kwHits
+        if (isDestQuery) {
+            // 目的地：按当地气温对候选排序（薄≈热、厚≈冷），取前若干
+            val sorted = outfits.sortedByDescending { o -> weatherFitScore(o, w) }
+            return sorted.take(minOf(8, sorted.size))
+        }
+        // 关键词没命中：返回按天气排好序的一批（避免「搜不到」）
+        val sorted = outfits.sortedByDescending { o -> weatherFitScore(o, w) }
+        return sorted.take(minOf(6, sorted.size))
     }
 
-    private fun buildScenarioTips(query: String, count: Int, fromAi: Boolean): List<String> {
-        return if (count > 0) listOf(
-            "按「$query」为你找到 $count 套合适搭配" + if (fromAi) "（AI 场景精选）" else ""
-        ) else listOf("没找到适合「$query」的搭配，换个说法试试，或直接看下面的推荐。")
+    /** 搭配与当地天气的匹配度（温度→厚度）：越合适分越高 */
+    private fun weatherFitScore(o: Outfit, w: WeatherInfo): Int {
+        val t = w.temperature
+        val items = o.items
+        if (items.isEmpty()) return 0
+        var score = 0
+        // 是否有厚/保暖衣物
+        val hasWarm = items.any { it.isWarm || it.thickness == "厚" || it.thickness == "加厚" }
+        val hasLight = items.any { it.thickness == "薄" }
+        when {
+            t >= 28 -> { if (!hasWarm) score += 5; if (hasLight) score += 4 }
+            t >= 22 -> { if (!hasWarm) score += 4 }
+            t >= 12 -> { if (!hasWarm && !hasLight) score += 3; if (hasWarm) score += 1 }
+            t >= 5 -> { if (hasWarm) score += 4 }
+            else -> { if (hasWarm) score += 5; if (hasLight) score -= 2 }
+        }
+        // 雨天偏好防水
+        if (w.condition.isRainy || w.condition.isSnowy) {
+            if (items.any { it.isWaterproof }) score += 2
+        }
+        return score
+    }
+
+    private fun buildScenarioTips(query: String, count: Int, fromAi: Boolean, dest: String, w: WeatherInfo): List<String> {
+        val destInfo = if (dest.isNotBlank()) "目的地「$dest」当前 ${w.temperature.toInt()}℃（${w.weatherDesc}）" else null
+        val lines = mutableListOf<String>()
+        destInfo?.let { lines.add(it) }
+        lines.add(
+            if (count > 0) "按「$query」为你找到 $count 套合适搭配" + if (fromAi) "（AI 场景精选）" else ""
+            else "没找到适合「$query」的搭配，换个说法试试，或直接看下面的推荐。"
+        )
+        return lines
     }
 
     fun clearError() { _error.value = null }

@@ -293,7 +293,7 @@ private fun ScenarioSearchBar(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text("要去哪/去干嘛？如 上班、约会、逛街", fontSize = 13.sp) },
+            placeholder = { Text("要去哪/去干嘛？如 上班、约会、去三亚", fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             trailingIcon = {
                 if (value.isNotBlank()) {

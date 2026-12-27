@@ -51,6 +51,8 @@ fun AddClothingScreen(
     // AI 识别状态
     var recognizing by remember { mutableStateOf(false) }
     var recognizeMessage by remember { mutableStateOf<String?>(null) }
+    // 是否已识别过/手动改过类别：false 时类别是默认「上装」，美化前需先识别一次拿到真实品类
+    var recognized by remember { mutableStateOf(false) }
 
     // AI 美化换图状态
     var generatingImages by remember { mutableStateOf(false) }
@@ -150,6 +152,7 @@ fun AddClothingScreen(
                                 if (result.styleTags.isNotEmpty()) {
                                     selectedStyles = result.styleTags.toSet()
                                 }
+                                recognized = true
                                 recognizeMessage = "识别完成，已自动填入，可手动调整后保存"
                             } else {
                                 recognizeMessage = "识别失败，请手动填写（或检查网络后重试）"
@@ -182,6 +185,24 @@ fun AddClothingScreen(
                         val path = photoPath ?: return@OutlinedButton
                         scope.launch {
                             generatingImages = true
+                            genMessage = null
+                            // 若还没做过 AI 识别（类别仍是默认的「上装」），先用图片识别拿到真实的类别/颜色/细分，
+                            // 避免把鞋子当成上装去美化（否则美化出的会是一件上衣）
+                            if (!recognized) {
+                                genMessage = "先识别一下是什么衣物…"
+                                val rec = vm.recognizeClothing(path)
+                                if (rec != null) {
+                                    category = rec.category
+                                    subtype = rec.subtype
+                                    color = rec.color
+                                    thickness = rec.thickness
+                                    isWarm = rec.isWarm
+                                    if (rec.seasons.isNotEmpty()) selectedSeasons = rec.seasons.toSet()
+                                    if (rec.styleTags.isNotEmpty()) selectedStyles = rec.styleTags.toSet()
+                                    recognized = true
+                                    recognizeMessage = "识别完成，已自动填入，可手动调整后保存"
+                                }
+                            }
                             genMessage = null
                             val result = vm.generateClothingImages(path, category, color, 3, subtype, thickness)
                             generatingImages = false
@@ -243,6 +264,7 @@ fun AddClothingScreen(
             LabeledChips("类别", ClothingCategory.entries.map { it.label }, category, 3) {
                 category = it
                 subtype = "" // 切换类别时清空细分类型，避免残留不匹配的值
+                recognized = true // 用户已手动指定类别，美化时不再自动覆盖
             }
 
             // 细分类型（随类别联动）
