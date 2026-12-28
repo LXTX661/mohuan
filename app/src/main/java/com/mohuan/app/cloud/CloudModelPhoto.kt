@@ -22,20 +22,35 @@ class CloudModelPhoto(private val client: CloudClient) {
     }
 
     /**
-     * 上传模特底图到云端（覆盖旧图）。成功返回 true。
-     * 未登录或图片不存在直接返回 false。
-     * 注意：这里**上传原图不压缩**（原图更清晰，试穿生成效果更好）。
+     * 上传模特底图到云端（覆盖旧图）。成功返回 null，失败返回**真实错误信息**（便于界面展示）。
+     *
+     * @param localPath 本地图片路径
+     * @return null 表示成功；非空字符串为失败原因（含 HTTP code / 服务端消息）
      */
-    suspend fun upload(localPath: String): Boolean {
-        if (client.accessToken.isNullOrBlank()) return false
+    suspend fun upload(localPath: String): String? {
+        if (client.accessToken.isNullOrBlank()) return "未登录（token 为空）"
         val file = File(localPath)
-        if (!file.exists()) return false
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return false
-        if (bytes.isEmpty()) return false
+        if (!file.exists()) return "本地图片不存在"
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return "读取本地图片失败"
+        if (bytes.isEmpty()) return "本地图片为空"
         val path = CloudConfig.STORAGE_PATH + "/object/runtime/" + modelKey()
         // 云存储上传接口带 x-upsert: true → 覆盖同名对象
         val resp = client.postRaw(path, contentTypeOf(file.name), bytes)
-        return resp.isSuccess
+        if (!resp.isSuccess) {
+            // 真实错误（HTTP code + 服务端 message）
+            val body = resp.body ?: ""
+            val msg = runCatching {
+                org.json.JSONObject(body).optString("message", "").ifBlank { body }
+            }.getOrDefault(body)
+            return "HTTP ${resp.code}：${msg.take(150)}"
+        }
+        // 上传成功后再确认一次：GET 能取到才算真的成功（防止「返回 2xx 但对象不落在预期路径」）
+        val key = "runtime/" + modelKey()
+        val check = client.getBytes(CloudConfig.STORAGE_PATH + "/object/" + key, withAuth = true)
+        if (check == null || check.isEmpty()) {
+            return "上传后校验失败：云端取不到这张图（路径 $key）"
+        }
+        return null
     }
 
     /** 按扩展名给 content-type（png 等原图保持原格式） */

@@ -171,6 +171,35 @@ fun ModelPhotoScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             Spacer(Modifier.height(10.dp))
 
+            // 「上传原图」开关：决定同步到云端时传原图（清晰）还是压缩图（省流量）
+            var uploadOriginal by remember { mutableStateOf(ModelPhotoStore.isUploadOriginal(ctx)) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WarmCard, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("上传原图", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
+                    Text(
+                        if (uploadOriginal) "原图上传，画质最好（推荐）" else "压缩后上传，省流量但清晰度略降",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = uploadOriginal,
+                    onCheckedChange = { checked ->
+                        uploadOriginal = checked
+                        ModelPhotoStore.setUploadOriginal(ctx, checked)
+                        if (hasModel && isLoggedIn) vm.syncModelPhotoToCloud()
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             // 手动重新同步按钮（已登录且有底图）
             if (hasModel && isLoggedIn) {
                 OutlinedButton(

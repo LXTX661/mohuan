@@ -47,8 +47,7 @@ import kotlinx.coroutines.launch
 fun OutfitScreen(
     vm: MainViewModel,
     onAdd: () -> Unit,
-    onRequestLocation: (afterGrant: () -> Unit) -> Unit,
-    onOpenModelSettings: () -> Unit = {}
+    onRequestLocation: (afterGrant: () -> Unit) -> Unit
 ) {
     val weather by vm.weather.collectAsState()
     val recommendation by vm.recommendation.collectAsState()
@@ -111,14 +110,6 @@ fun OutfitScreen(
 
         item {
             SeasonSelector(season, isToday) { vm.selectSeasonOrToday(it) }
-        }
-
-        item {
-            // 模特试穿入口：设置/更换模特底图（全身照，纯色背景）
-            ModelTryOnEntry(
-                vm = vm,
-                onPickPhoto = onOpenModelSettings
-            )
         }
 
         item {
@@ -545,62 +536,7 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
     }
 }
 
-/**
- * 模特试穿入口卡片：
- *  - 没设置模特底图 → 点它去相册选一张全身照（纯色背景效果最好）
- *  - 已设置 → 显示「已设置」和缩略图，点它可更换
- */
-@Composable
-private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
-    val hasModel by vm.hasModelPhoto.collectAsState()
-    val remaining by vm.tryOnRemaining.collectAsState()
-    val bgError by vm.modelBgError.collectAsState()
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clickable(onClick = onPickPhoto),
-        colors = CardDefaults.cardColors(containerColor = WarmCard),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(AccentTerracotta.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(22.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (hasModel) "模特试穿 · 已设置底图" else "模特试穿 · 设置你的全身照",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = TextPrimary
-                )
-                Text(
-                    when {
-                        bgError != null -> bgError!!
-                        hasModel -> "今日还可试穿 $remaining 次，点这里进入模特底图设置（可更换/同步云端）"
-                        else -> "点这里进入模特底图设置：上传全身照（自动同步云端），再看「模特试穿」"
-                    },
-                    fontSize = 12.sp,
-                    color = if (bgError != null) AccentTerracotta else TextSecondary,
-                    maxLines = 2
-                )
-            }
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-        }
-    }
-}
+
 
 @Composable
 private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit) {
@@ -1030,7 +966,7 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
                             if (!hasModelPhoto) {
                                 android.widget.Toast.makeText(
                                     ctx,
-                                    "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照",
+                                    "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图",
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()
                                 return@OutlinedButton

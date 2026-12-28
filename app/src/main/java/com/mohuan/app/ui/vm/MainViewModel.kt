@@ -286,23 +286,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _modelSyncMessage.value = "正在把模特照片同步到云端…"
             try {
                 val src = java.io.File(path)
-                val uploadPath = if (src.length() > 15_000_000) {
-                    val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 2048, quality = 92)
+                // 「上传原图」开关：默认开 → 直接传原图（更清晰）；关 → 为了省流量压缩到 1600
+                val uploadPath = if (ModelPhotoStore.isUploadOriginal(ctx)) {
+                    if (src.length() > 15_000_000) {
+                        // 极端超大原图才压到 2048，避免请求超时
+                        val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 2048, quality = 92)
+                        if (b64 != null) {
+                            val tmp = java.io.File(ctx.filesDir, "model_photos/model_upload.jpg")
+                            tmp.writeBytes(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP))
+                            tmp.absolutePath
+                        } else path
+                    } else path
+                } else {
+                    val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 1600, quality = 88)
                     if (b64 != null) {
                         val tmp = java.io.File(ctx.filesDir, "model_photos/model_upload.jpg")
                         tmp.writeBytes(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP))
                         tmp.absolutePath
                     } else path
-                } else path
-                val ok = cloud.modelPhoto.upload(uploadPath)
-                if (ok) {
+                }
+                val err = cloud.modelPhoto.upload(uploadPath)
+                if (err == null) {
                     ModelPhotoStore.setCloudSynced(ctx, true)
                     _modelCloudSynced.value = true
                     _modelSyncMessage.value = "模特照片已同步到云端"
                 } else {
                     ModelPhotoStore.setCloudSynced(ctx, false)
                     _modelCloudSynced.value = false
-                    _modelSyncMessage.value = "上传云端失败，已保存在本地（稍后可重试）"
+                    _modelSyncMessage.value = "上传云端失败：$err"
                 }
             } catch (e: Exception) {
                 _modelSyncMessage.value = "上传云端失败：${e.message ?: "未知错误"}"
@@ -382,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val modelPath = ModelPhotoStore.getPath(ctx)
         if (modelPath == null) {
-            val msg = "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照"
+            val msg = "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图"
             setTryOnError(cacheName, msg)
             onResult(false, msg)
             return
@@ -436,7 +447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val modelPath = ModelPhotoStore.getPath(ctx)
         if (modelPath == null) {
-            val msg = "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照"
+            val msg = "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图"
             setTryOnError(cacheName, msg)
             onResult(false, msg)
             return

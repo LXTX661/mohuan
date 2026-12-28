@@ -16,6 +16,15 @@ object ModelPhotoStore {
     private const val PREF_NAME = "mohuan_model"
     private const val KEY_PATH = "model_photo_path"
     private const val KEY_CLOUD_SYNCED = "model_photo_cloud_synced"
+    private const val KEY_UPLOAD_ORIGINAL = "model_photo_upload_original"
+
+    /** 是否「上传原图」：默认 true → 传原图（更清晰）；false → 压缩后上传（省流量） */
+    fun isUploadOriginal(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_UPLOAD_ORIGINAL, true)
+
+    fun setUploadOriginal(context: Context, original: Boolean) {
+        prefs(context).edit().putBoolean(KEY_UPLOAD_ORIGINAL, original).apply()
+    }
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)

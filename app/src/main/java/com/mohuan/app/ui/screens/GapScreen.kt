@@ -1,6 +1,7 @@
 package com.mohuan.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,10 +24,11 @@ import com.mohuan.app.ui.vm.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GapScreen(vm: MainViewModel) {
+fun GapScreen(vm: MainViewModel, onOpenModelSettings: () -> Unit = {}) {
     val gap by vm.gap.collectAsState()
     val season by vm.currentSeason.collectAsState()
     val wardrobe by vm.wardrobe.collectAsState()
+    val hasModelPhoto by vm.hasModelPhoto.collectAsState()
 
     LazyColumn(
         modifier = Modifier
@@ -86,6 +88,44 @@ fun GapScreen(vm: MainViewModel) {
                         color = TextPrimary,
                         lineHeight = 20.sp
                     )
+                }
+            }
+        }
+
+        // 模特底图入口（低频功能，放在缺口页不抢眼的位置）
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clickable(onClick = onOpenModelSettings),
+                colors = CardDefaults.cardColors(containerColor = WarmCard),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (hasModelPhoto) "模特底图 · 已设置" else "模特底图 · 设置全身照",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = TextPrimary
+                        )
+                        Text(
+                            "用于「模特试穿」，点这里设置/更换（低频功能，放这里）",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
         }

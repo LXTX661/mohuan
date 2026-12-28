@@ -74,8 +74,7 @@ fun MohuanApp(
                 OutfitScreen(
                     vm,
                     onAdd = { navController.navigate(Screen.Add.route) },
-                    onRequestLocation = onRequestLocation,
-                    onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) }
+                    onRequestLocation = onRequestLocation
                 )
             }
             composable(Screen.Wardrobe.route) {
@@ -95,7 +94,10 @@ fun MohuanApp(
                 )
             }
             composable(Screen.Gap.route) {
-                GapScreen(vm)
+                GapScreen(
+                    vm = vm,
+                    onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) }
+                )
             }
             composable(Screen.Add.route) {
                 AddClothingScreen(
