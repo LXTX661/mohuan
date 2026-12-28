@@ -70,16 +70,17 @@ class HunyuanTryOn {
                 return@withContext cacheFile.absolutePath
             }
 
-            // 模特底图：缩到 1024 长边再传（原图 3072×4096 太大，接口会被拖慢）
-            val modelB64 = ImageBase64.encode(modelPath, maxDim = 1024, quality = 88)
+            // 模特底图：保留较高分辨率（1600 长边）以提升试穿图清晰度。
+            // 之前的 1024 长边压缩过多，导致生成结果放大后模糊（用户反馈）。
+            val modelB64 = ImageBase64.encode(modelPath, maxDim = 1600, quality = 90)
             if (modelB64 == null) {
                 lastError = "模特底图读取失败，请重新设置模特照片"
                 return@withContext null
             }
 
-            // 衣物图片：逐张压缩后转 base64
+            // 衣物图片：同步提升到 1024 长边 / 品质 88，细节更清楚
             val itemB64s = items.mapNotNull { (path, _) ->
-                ImageBase64.encode(path, maxDim = 800, quality = 80)
+                ImageBase64.encode(path, maxDim = 1024, quality = 88)
             }
             if (itemB64s.isEmpty()) {
                 lastError = "这套搭配里没有可用的衣物照片"

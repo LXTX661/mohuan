@@ -193,6 +193,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _tryOnRemaining.value = TryOnQuota.remaining(ctx)
         _hasModelPhoto.value = ModelPhotoStore.hasModel(ctx)
         _modelCloudSynced.value = ModelPhotoStore.isCloudSynced(ctx)
+        // 启动时把本地已生成的试穿图（tryon_cache 目录）读回内存，
+        // 让「已生成过」的搭配卡片直接显示「查看/重新生成」，且点击不再重新扣次数。
+        loadTryOnResultsFromDisk()
+    }
+
+    /**
+     * 从本地 tryon_cache 目录恢复已生成的试穿结果：
+     * 文件名形如 `tryon_xxx.jpg`（首次生成）或 `tryon_xxx_1712345678901.jpg`（重新生成），
+     * 统一归到同一个搭配指纹 key（去掉末尾 `_时间戳`）。
+     * 同一 key 的多个文件保留最新（修改时间/文件名时间戳最大）的那张。
+     */
+    private fun loadTryOnResultsFromDisk() {
+        val ctx = getApplication<Application>()
+        val dir = java.io.File(ctx.filesDir, "tryon_cache")
+        if (!dir.exists()) return
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") } ?: return
+        // 同一指纹保留最新的一张
+        val latest = mutableMapOf<String, java.io.File>()
+        for (f in files) {
+            val base = f.name.removeSuffix(".jpg")
+            // 去掉末尾的 _<13位时间戳>
+            val m = Regex("^(.*)_\\d{10,13}$").matchEntire(base)
+            val key = if (m != null) m.groupValues[1] else base
+            val existing = latest[key]
+            if (existing == null || f.lastModified() > existing.lastModified()) {
+                latest[key] = f
+            }
+        }
+        if (latest.isEmpty()) return
+        val merged = _tryOnResults.value.toMutableMap()
+        var changed = false
+        for ((key, f) in latest) {
+            if (!f.exists() || f.length() <= 0) continue
+            val cur = merged[key]
+            // 已有内存结果且文件没变（同一路径）则不更新
+            if (cur == null || !java.io.File(cur).exists()) {
+                merged[key] = f.absolutePath
+                changed = true
+            }
+        }
+        if (changed) {
+            _tryOnResults.value = merged
+        }
     }
 
     /** 设置/更换模特底图（用户上传的全身照） */
@@ -227,7 +270,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 把模特底图上传到云端（自动同步）。
      * - 未登录：不上传，提示「登录后可同步到云端」
      * - 已登录：上传成功后标记已同步；失败保留本地并提示
-     * 上传前先压缩到合理尺寸（避免大图上传失败），再走云存储。
+     * 上传**原图不压缩**（原图更清晰，试穿生成效果也更好）；
+     * 仅当原图特别大（>15MB，几乎不可能）时才压一下防止超时。
      */
     fun syncModelPhotoToCloud() {
         val ctx = getApplication<Application>()
@@ -241,10 +285,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _modelUploading.value = true
             _modelSyncMessage.value = "正在把模特照片同步到云端…"
             try {
-                // 上传原图（若过大先压缩到 1600 长边）
                 val src = java.io.File(path)
-                val uploadPath = if (src.length() > 2_000_000) {
-                    val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 1600, quality = 88)
+                val uploadPath = if (src.length() > 15_000_000) {
+                    val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 2048, quality = 92)
                     if (b64 != null) {
                         val tmp = java.io.File(ctx.filesDir, "model_photos/model_upload.jpg")
                         tmp.writeBytes(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP))
@@ -327,6 +370,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val ctx = getApplication<Application>()
         // 已有缓存：直接返回，不消耗次数
+        _tryOnResults.value[cacheName]?.let { path ->
+            onResult(true, path)
+            return
+        }
+        // 内存没命中 → 再从本地 tryon_cache 扫一遍（万一内存丢过），命中同样不扣次数
+        loadTryOnResultsFromDisk()
         _tryOnResults.value[cacheName]?.let { path ->
             onResult(true, path)
             return
