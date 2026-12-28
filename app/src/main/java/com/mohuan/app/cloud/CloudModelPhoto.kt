@@ -89,8 +89,9 @@ class CloudModelPhoto(private val client: CloudClient) {
                 put("offset", 0)
             }
         )
-        val arr = resp.json()?.let { it.optJSONArray("objects") ?: it }
-            ?: return emptyList()
+        val json = resp.json() ?: return emptyList()
+        val arr: org.json.JSONArray = json.optJSONArray("objects")
+            ?: (if (json.has("0") || json.length() > 0 && json.optJSONObject("name") == null) org.json.JSONArray(resp.body ?: "[]") else return emptyList())
         val result = mutableListOf<String>()
         for (i in 0 until arr.length()) {
             val name = arr.optJSONObject(i)?.optString("name", "") ?: ""
