@@ -1,5 +1,9 @@
 package com.mohuan.app.ui.screens
 
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,6 +62,23 @@ fun OutfitScreen(
     val scenarioLoading by vm.scenarioLoading.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
     var showAnchorPicker by remember { mutableStateOf(false) }
+    // 模特底图选择弹窗
+    var showModelPhotoPicker by remember { mutableStateOf(false) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    // 相册选图：选一张全身照作为模特底图（选完立即保存并刷新状态）
+    val modelPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val saved = com.mohuan.app.ai.ModelPhotoStore.saveFromUri(appCtx, uri)
+            if (saved != null) {
+                vm.refreshTryOnState()
+                android.widget.Toast.makeText(appCtx, "模特照片已保存，可以开始试穿了", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                android.widget.Toast.makeText(appCtx, "图片保存失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     // 主界面场景搜索输入框的本地文本
     var scenarioInput by remember { mutableStateOf("") }
 
@@ -108,6 +130,18 @@ fun OutfitScreen(
         }
 
         item {
+            // 模特试穿入口：设置/更换模特底图（全身照，纯色背景）
+            ModelTryOnEntry(
+                vm = vm,
+                onPickPhoto = {
+                    modelPhotoLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            )
+        }
+
+        item {
             // 场景搜索：输入「要去哪/去干嘛」，筛选合适搭配
             ScenarioSearchBar(
                 value = scenarioInput,
@@ -154,7 +188,7 @@ fun OutfitScreen(
                 }
             }
             items(scenarioRecommendation!!.outfits) { outfit ->
-                OutfitCard(outfit)
+                OutfitCard(outfit, vm)
             }
             scenarioRecommendation!!.tips.forEach { tip ->
                 item { TipRow(tip) }
@@ -202,7 +236,7 @@ fun OutfitScreen(
                 )
             }
             items(anchorRecommendation!!.outfits) { outfit ->
-                OutfitCard(outfit)
+                OutfitCard(outfit, vm)
             }
             anchorRecommendation!!.tips.forEach { tip ->
                 item { TipRow(tip) }
@@ -236,7 +270,7 @@ fun OutfitScreen(
                 }
             }
             items(recommendation!!.outfits) { outfit ->
-                OutfitCard(outfit)
+                OutfitCard(outfit, vm)
             }
             recommendation!!.tips.forEach { tip ->
                 item { TipRow(tip) }
@@ -531,6 +565,59 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
     }
 }
 
+/**
+ * 模特试穿入口卡片：
+ *  - 没设置模特底图 → 点它去相册选一张全身照（纯色背景效果最好）
+ *  - 已设置 → 显示「已设置」和缩略图，点它可更换
+ */
+@Composable
+private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
+    val hasModel by vm.hasModelPhoto.collectAsState()
+    val remaining by vm.tryOnRemaining.collectAsState()
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .clickable(onClick = onPickPhoto),
+        colors = CardDefaults.cardColors(containerColor = WarmCard),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(AccentTerracotta.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (hasModel) "模特试穿 · 已设置底图" else "模特试穿 · 设置你的全身照",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = TextPrimary
+                )
+                Text(
+                    if (hasModel) "今日还可试穿 $remaining 次，点这里可更换底图"
+                    else "选一张纯色背景的全身照，点穿搭里的「模特试穿」就能看到上身效果",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    maxLines = 2
+                )
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
 @Composable
 private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit) {
     Card(
@@ -758,11 +845,30 @@ private fun AnchorPickerDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OutfitCard(outfit: Outfit) {
+private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
     // 点击缩略图 → 全屏大图查看（可双指缩放）
     var viewerPath by remember { mutableStateOf<String?>(null) }
     viewerPath?.let { p ->
         FullScreenImageViewer(path = p, onDismiss = { viewerPath = null })
+    }
+
+    // ===== 模特试穿 =====
+    val tryOnGenerating by vm.tryOnGenerating.collectAsState()
+    val tryOnResults by vm.tryOnResults.collectAsState()
+    val tryOnRemaining by vm.tryOnRemaining.collectAsState()
+    val hasModelPhoto by vm.hasModelPhoto.collectAsState()
+    var showTryOnPreview by remember { mutableStateOf<String?>(null) }
+    // 这套搭配的指纹：衣物 id 排序拼起来 → 同一套搭配缓存复用，不重复消耗次数
+    val tryOnKey = remember(outfit.items) {
+        outfit.items.map { it.id }.sorted().joinToString("-").let { "tryon_" + it.hashCode().toString().replace("-", "n") }
+    }
+    val tryOnPath = tryOnResults[tryOnKey]
+    val tryOnBusy = tryOnGenerating == tryOnKey
+    val tryOnError by vm.tryOnError.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 试穿预览大图（可缩放）
+    showTryOnPreview?.let { p ->
+        FullScreenImageViewer(path = p, onDismiss = { showTryOnPreview = null })
     }
     Card(
         modifier = Modifier
@@ -868,8 +974,114 @@ private fun OutfitCard(outfit: Outfit) {
                     }
                 }
             }
+
+            // ===== 模特试穿 =====
+            Spacer(Modifier.height(12.dp))
+            when {
+                // 已生成过：展示模特试穿图（点击可看大图/放大）+ 重新生成
+                tryOnPath != null -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("模特试穿效果", fontSize = 12.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text("点击图片可放大", fontSize = 11.sp, color = TextSecondary.copy(alpha = 0.7f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    AsyncImage(
+                        model = tryOnPath,
+                        contentDescription = "模特试穿效果",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showTryOnPreview = tryOnPath }
+                    )
+                }
+                // 正在生成
+                tryOnBusy -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentTerracotta
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "正在把这一套穿到模特身上，实拍级生成中，请稍候…",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                // 未生成：按钮
+                else -> {
+                    OutlinedButton(
+                        onClick = {
+                            if (!hasModelPhoto) {
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    "还没有设置模特照片，请先在「衣橱页左上角」上传一张全身照",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                return@OutlinedButton
+                            }
+                            when {
+                                outfit.items.isEmpty() -> {
+                                    android.widget.Toast.makeText(ctx, "这套搭配没有衣物，无法试穿", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                tryOnRemaining <= 0 -> {
+                                    android.widget.Toast.makeText(
+                                        ctx,
+                                        "今日试穿次数已用完（每天 ${com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY} 次），明天再来",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                else -> {
+                                    val items = outfit.items.map { it.photoPath to describeItem(it) }
+                                    vm.tryOnOutfit(tryOnKey, items)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(40.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "模特试穿 · 今日剩 $tryOnRemaining 次",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentTerracotta
+                        )
+                    }
+                }
+            }
+            // 失败提示
+            if (tryOnError != null && !tryOnBusy && tryOnPath == null) {
+                Spacer(Modifier.height(4.dp))
+                Text(tryOnError!!, fontSize = 11.sp, color = AccentTerracotta)
+            }
         }
     }
+}
+
+/** 给衣物生成一句描述（试穿指令里用），如「上装-白色卫衣」 */
+private fun describeItem(item: ClothingItem): String {
+    val role = when (item.category) {
+        "上装" -> "上装"
+        "下装" -> "下装"
+        "外套" -> "外套"
+        "连衣裙" -> "连衣裙"
+        "鞋子" -> "鞋子"
+        "配饰" -> "配饰"
+        else -> "衣物"
+    }
+    val type = when {
+        item.subtype.isNotBlank() && item.subtype != "未细分" -> item.subtype
+        else -> item.category
+    }
+    val color = if (item.color.isNotBlank() && item.color != "未识别") item.color else ""
+    return "$role-${color}${type}"
 }
 
 @Composable

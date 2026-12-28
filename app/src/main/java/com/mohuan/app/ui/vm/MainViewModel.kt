@@ -7,7 +7,10 @@ import com.mohuan.app.MohuanApp
 import com.mohuan.app.ai.ClothingRecognizer
 import com.mohuan.app.ai.HunyuanImageGen
 import com.mohuan.app.ai.HunyuanOutfitAi
+import com.mohuan.app.ai.HunyuanTryOn
+import com.mohuan.app.ai.ModelPhotoStore
 import com.mohuan.app.ai.RecognizedClothing
+import com.mohuan.app.ai.TryOnQuota
 import com.mohuan.app.cloud.CloudSync
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
@@ -48,6 +51,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 混元图生图美化器（Hy-Image-3.5，用于「拍照不好看→换更好看的同款图」） */
     private val imageGen = HunyuanImageGen()
+
+    /** 模特试穿器（把一套搭配穿到模特身上，接近实拍效果） */
+    private val tryOnGen = HunyuanTryOn()
+
+    /** 模特试穿状态：正在生成的搭配指纹（null = 没在生成） */
+    private val _tryOnGenerating = MutableStateFlow<String?>(null)
+    val tryOnGenerating: StateFlow<String?> = _tryOnGenerating.asStateFlow()
+
+    /** 模特试穿结果：搭配指纹 → 试穿图本地路径 */
+    private val _tryOnResults = MutableStateFlow<Map<String, String>>(emptyMap())
+    val tryOnResults: StateFlow<Map<String, String>> = _tryOnResults.asStateFlow()
+
+    /** 模特试穿失败原因（透传给界面提示） */
+    private val _tryOnError = MutableStateFlow<String?>(null)
+    val tryOnError: StateFlow<String?> = _tryOnError.asStateFlow()
+
+    /** 今日剩余试穿次数（每天上限见 TryOnQuota.MAX_PER_DAY） */
+    private val _tryOnRemaining = MutableStateFlow(com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY)
+    val tryOnRemaining: StateFlow<Int> = _tryOnRemaining.asStateFlow()
+
+    /** 模特底图是否已设置 */
+    private val _hasModelPhoto = MutableStateFlow(false)
+    val hasModelPhoto: StateFlow<Boolean> = _hasModelPhoto.asStateFlow()
 
     private val _wardrobe = MutableStateFlow<List<ClothingItem>>(emptyList())
     val wardrobe: StateFlow<List<ClothingItem>> = _wardrobe.asStateFlow()
@@ -124,7 +150,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadCachedWeather()
         // 启动时真实校验登录状态（token 是否过期/失效），校验完成后才点亮绿色登录态
         verifyLoginState()
+        // 模特试穿：读取当前剩余次数 + 是否已设置模特底图
+        refreshTryOnState()
         // 注意：不再启动时自动同步云端，改为用户手动点「本地→云端」「云端→本地」按钮
+    }
+
+    /** 刷新模特试穿相关状态（剩余次数 / 是否已设置底图） */
+    fun refreshTryOnState() {
+        val ctx = getApplication<Application>()
+        _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+        _hasModelPhoto.value = ModelPhotoStore.hasModel(ctx)
+    }
+
+    /** 设置/更换模特底图（用户上传的全身照） */
+    fun setModelPhoto(path: String): Boolean {
+        val ctx = getApplication<Application>()
+        val saved = ModelPhotoStore.save(ctx, path)
+        refreshTryOnState()
+        return saved != null
+    }
+
+    /**
+     * 「模特试穿」：把一套搭配穿到模特身上。
+     *
+     * 流程：检查模特底图 → 查缓存（同一套搭配不重复生成）→ 扣每日次数 → 调图生图合成 → 存缓存。
+     *
+     * @param cacheName  这套搭配的指纹（衣物 id 排序拼成），用于缓存与去重
+     * @param items      这套搭配的衣物（photoPath 与「角色-类型」描述，按内搭/上装/外套/下装/连衣裙/鞋/配饰顺序）
+     */
+    fun tryOnOutfit(
+        cacheName: String,
+        items: List<Pair<String, String>>,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val ctx = getApplication<Application>()
+        // 已有缓存：直接返回，不消耗次数
+        _tryOnResults.value[cacheName]?.let { path ->
+            onResult(true, path)
+            return
+        }
+        val modelPath = ModelPhotoStore.getPath(ctx)
+        if (modelPath == null) {
+            val msg = "还没有设置模特照片，请先在「我的 → 模特试穿」里上传一张全身照"
+            _tryOnError.value = msg
+            onResult(false, msg)
+            return
+        }
+        if (TryOnQuota.remaining(ctx) <= 0) {
+            val msg = "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧"
+            _tryOnError.value = msg
+            onResult(false, msg)
+            return
+        }
+        if (_tryOnGenerating.value != null) {
+            onResult(false, null)
+            return
+        }
+        _tryOnGenerating.value = cacheName
+        _tryOnError.value = null
+        viewModelScope.launch {
+            try {
+                val saveDir = java.io.File(ctx.filesDir, "tryon_cache")
+                val result = tryOnGen.generate(modelPath, items, saveDir, cacheName)
+                if (result != null) {
+                    // 成功后扣次数 + 记缓存
+                    TryOnQuota.consume(ctx)
+                    _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    _tryOnResults.value = _tryOnResults.value + (cacheName to result)
+                    onResult(true, result)
+                } else {
+                    val msg = tryOnGen.lastError ?: "试穿生成失败，请稍后重试"
+                    _tryOnError.value = msg
+                    onResult(false, msg)
+                }
+            } catch (e: Exception) {
+                val msg = "试穿生成失败：${e.message ?: "未知错误"}"
+                _tryOnError.value = msg
+                onResult(false, msg)
+            } finally {
+                _tryOnGenerating.value = null
+            }
+        }
+    }
+
+    /** 清除试穿失败提示 */
+    fun clearTryOnError() {
+        _tryOnError.value = null
     }
 
     /**

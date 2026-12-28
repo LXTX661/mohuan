@@ -1,0 +1,221 @@
+package com.mohuan.app.ai
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * 模特试穿：把一套搭配「穿到模特身上」，生成接近实拍的静态照片。
+ *
+ * 做法（已用真实接口原型验证通过）：
+ *  图1 = 模特底图（用户自己的全身照，纯色背景）
+ *  图2..N = 这套搭配里的衣物照片（上装/下装/外套/鞋/配饰）
+ *  用 skip_llm 自己写 recaption，明确「只替换衣服，保留模特的脸/发型/身材/姿势/背景」，
+ *  输出写实照片质感、不要动画。
+ *
+ * 与 [HunyuanImageGen] 共用同一套 TokenHub Hy-Image-3.5 接口，区别：
+ *  - 输入是多张图（模特 + 多件衣物）
+ *  - 结果只有 1 张，并且按「搭配指纹」命名 → 同一套搭配可缓存、不重复生成
+ */
+class HunyuanTryOn {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    /** 最近一次失败的真实原因（供 UI 透传） */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /**
+     * 生成一套搭配的试穿图。
+     *
+     * @param modelPath   模特底图（纯色背景的全身照）本地路径
+     * @param items       这套搭配的衣物（按 内搭/上装/外套/下装/连衣裙/鞋/配饰 顺序传入）
+     * @param saveDir     保存目录（试穿缓存目录）
+     * @param cacheName   缓存文件名（不含扩展名），同一套搭配固定不变 → 命中缓存不重复消耗算力
+     * @return 成功返回图片本地路径；失败返回 null（原因见 [lastError]）
+     */
+    suspend fun generate(
+        modelPath: String,
+        items: List<Pair<String, String>>, // (photoPath, 角色+描述，如 "上装-白色卫衣")
+        saveDir: File,
+        cacheName: String
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            val modelFile = File(modelPath)
+            if (!modelFile.exists()) {
+                lastError = "模特底图不存在，请先设置模特照片"
+                return@withContext null
+            }
+
+            // 命中缓存：同一套搭配直接返回，不重复消耗算力
+            saveDir.mkdirs()
+            val cacheFile = File(saveDir, "$cacheName.jpg")
+            if (cacheFile.exists() && cacheFile.length() > 0) {
+                return@withContext cacheFile.absolutePath
+            }
+
+            // 模特底图：缩到 1024 长边再传（原图 3072×4096 太大，接口会被拖慢）
+            val modelB64 = ImageBase64.encode(modelPath, maxDim = 1024, quality = 88)
+            if (modelB64 == null) {
+                lastError = "模特底图读取失败，请重新设置模特照片"
+                return@withContext null
+            }
+
+            // 衣物图片：逐张压缩后转 base64
+            val itemB64s = items.mapNotNull { (path, _) ->
+                ImageBase64.encode(path, maxDim = 800, quality = 80)
+            }
+            if (itemB64s.isEmpty()) {
+                lastError = "这套搭配里没有可用的衣物照片"
+                return@withContext null
+            }
+
+            // 构造「要换哪些部位」的指令：按衣物角色说明，让模型知道必须换、换在哪里
+            val itemDesc = items.joinToString("；") { (_, desc) -> desc }
+
+            val prompt =
+                "这是一张真实照片：图1是同一位站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景完全不变）。" +
+                    "请把模特身上的衣服，换成图2~图${itemB64s.size + 1}中对应的衣物：${itemDesc}。" +
+                    "【换装要求】只替换指定部位的衣物，其他部位（脸、头发、手、没被替换的衣物、背景）保持原样；" +
+                    "换上的衣物要自然贴合模特的身体——衣长、袖长、肩宽、裤长随模特体型自然变化，走路/站立时的垂坠和轻微褶皱要真实；" +
+                    "衣物的颜色、款式、材质、图案、纽扣、拉链等细节必须与对应参考图一致，不要改成别的颜色或款式。" +
+                    "【画面质感】写实商业摄影风格，自然光线，布料有真实纹理，画面干净，清晰高清；" +
+                    "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
+                    "【背景】保持图1的纯色背景不变，不要加任何杂物。"
+
+            val userContent = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "image_url")
+                    put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$modelB64"))
+                })
+                itemB64s.forEach { b64 ->
+                    put(JSONObject().apply {
+                        put("type", "image_url")
+                        put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))
+                    })
+                }
+            }
+
+            val body = JSONObject().apply {
+                put("model", "hy-image-v3.5")
+                put("task_type", "image2image")
+                put("generation_mode", "single_non_local_edit")
+                put("skip_llm", JSONObject().put("value", true))
+                put("resize_max_pixels", 4194304)
+                put("messages", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", userContent)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "assistant")
+                        put("tool_calls", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("id", "generate@call_0")
+                                put("type", "function")
+                                put("function", JSONObject().apply {
+                                    put("name", "generate")
+                                    put("arguments", JSONObject().apply {
+                                        put("recaption", prompt)
+                                        // 0 = 模特底图，1..N = 各件衣物
+                                        put("source_image_indices_list", JSONArray().apply {
+                                            put(0)
+                                            for (i in 1..itemB64s.size) put(i)
+                                        })
+                                    }.toString())
+                                })
+                            })
+                        })
+                    })
+                })
+            }
+
+            val request = Request.Builder()
+                .url(HunyuanConfig.IMAGE_BASE_URL)
+                .addHeader("Authorization", "Bearer ${HunyuanConfig.API_KEY}")
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            val reply = client.newCall(request).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    lastError = parseErrorMessage(text, resp.code)
+                    return@withContext null
+                }
+                text
+            }
+
+            val url = parseImageUrl(reply)
+            if (url.isBlank()) {
+                lastError = "试穿接口未返回图片，请稍后重试"
+                return@withContext null
+            }
+
+            // 下载图片（接口返回 http，强制转 https）
+            val httpsUrl = if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
+            val imgReq = Request.Builder().url(httpsUrl).get().build()
+            val bytes = client.newCall(imgReq).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.bytes()
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                lastError = "试穿图片下载失败，请检查网络后重试"
+                return@withContext null
+            }
+            cacheFile.writeBytes(bytes)
+            cacheFile.absolutePath
+        } catch (e: Exception) {
+            lastError = "网络请求失败：${e.message ?: "未知错误"}"
+            null
+        }
+    }
+
+    private fun parseErrorMessage(text: String, code: Int): String {
+        return try {
+            val json = JSONObject(text)
+            val err = json.optJSONObject("error")
+            val zh = err?.optString("message_zh", "") ?: ""
+            val en = err?.optString("message", "") ?: ""
+            when {
+                zh.isNotBlank() -> zh
+                en.isNotBlank() -> en
+                else -> "服务返回错误（HTTP $code）"
+            }
+        } catch (e: Exception) {
+            "服务返回错误（HTTP $code）"
+        }
+    }
+
+    private fun parseImageUrl(jsonText: String): String {
+        return try {
+            val json = JSONObject(jsonText)
+            val dataArr = json.optJSONArray("data")
+            if (dataArr != null) {
+                for (i in 0 until dataArr.length()) {
+                    val u = dataArr.optJSONObject(i)?.optString("url") ?: ""
+                    if (u.isNotBlank()) return u
+                }
+            }
+            val choices = json.optJSONArray("choices")
+            choices?.optJSONObject(0)?.optJSONObject("delta")?.optJSONObject("image")?.optString("url") ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+    }
+}
