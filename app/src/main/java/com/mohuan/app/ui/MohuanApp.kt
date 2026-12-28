@@ -36,6 +36,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Add : Screen("add", "添加", Icons.Filled.Style)
     object Detail : Screen("detail/{itemId}/{index}", "详情", Icons.Filled.Checkroom)
     object Login : Screen("login", "登录", Icons.Filled.Cloud)
+    object ModelPhoto : Screen("model_photo", "模特底图", Icons.Filled.Checkroom)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
@@ -50,7 +51,8 @@ fun MohuanApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isDetail = currentRoute == Screen.Detail.route
-    val isFullScreen = isDetail || currentRoute == Screen.Login.route
+    val isFullScreen = isDetail || currentRoute == Screen.Login.route ||
+        currentRoute == Screen.ModelPhoto.route
 
     // App 启动后后台静默刷新定位（发现位置变化自动更新天气，不打断用户）
     LaunchedEffect(Unit) {
@@ -72,7 +74,8 @@ fun MohuanApp(
                 OutfitScreen(
                     vm,
                     onAdd = { navController.navigate(Screen.Add.route) },
-                    onRequestLocation = onRequestLocation
+                    onRequestLocation = onRequestLocation,
+                    onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) }
                 )
             }
             composable(Screen.Wardrobe.route) {
@@ -99,6 +102,12 @@ fun MohuanApp(
                     vm,
                     onBack = { navController.popBackStack() },
                     onRequestCamera = onRequestCamera
+                )
+            }
+            composable(Screen.ModelPhoto.route) {
+                com.mohuan.app.ui.screens.ModelPhotoScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() }
                 )
             }
             composable(Screen.Login.route) {

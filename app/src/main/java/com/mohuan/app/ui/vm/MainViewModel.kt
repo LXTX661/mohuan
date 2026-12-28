@@ -159,21 +159,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         verifyLoginState()
         // 模特试穿：读取当前剩余次数 + 是否已设置模特底图
         refreshTryOnState()
+        // 已登录但本地没有模特底图（换手机/重装）→ 后台从云端恢复
+        restoreModelPhotoFromCloud()
         // 注意：不再启动时自动同步云端，改为用户手动点「本地→云端」「云端→本地」按钮
     }
 
-    /** 刷新模特试穿相关状态（剩余次数 / 是否已设置底图） */
+    /** 刷新模特试穿相关状态（剩余次数 / 是否已设置底图 / 云端同步状态） */
     fun refreshTryOnState() {
         val ctx = getApplication<Application>()
         _tryOnRemaining.value = TryOnQuota.remaining(ctx)
         _hasModelPhoto.value = ModelPhotoStore.hasModel(ctx)
+        _modelCloudSynced.value = ModelPhotoStore.isCloudSynced(ctx)
     }
+
+    /** 模特底图云端同步状态：是否已上传到云端（换手机/重装后可登录恢复） */
+    private val _modelCloudSynced = MutableStateFlow(false)
+    val modelCloudSynced: StateFlow<Boolean> = _modelCloudSynced.asStateFlow()
+
+    /** 模特底图上传中 */
+    private val _modelUploading = MutableStateFlow(false)
+    val modelUploading: StateFlow<Boolean> = _modelUploading.asStateFlow()
+
+    /** 模特底图云端同步提示（成功/失败原因） */
+    private val _modelSyncMessage = MutableStateFlow<String?>(null)
+    val modelSyncMessage: StateFlow<String?> = _modelSyncMessage.asStateFlow()
 
     /** 设置/更换模特底图（用户上传的全身照） */
     fun setModelPhoto(path: String): Boolean {
         val ctx = getApplication<Application>()
         val saved = ModelPhotoStore.save(ctx, path)
         refreshTryOnState()
+        if (saved != null) syncModelPhotoToCloud()
         return saved != null
     }
 
@@ -186,7 +202,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
 
     /**
-     * 设置模特底图（相册 Uri）：保存用户上传的全身照，**保留原背景**（不做自动换纯色背景）。
+     * 设置模特底图（相册 Uri）：保存用户上传的全身照，**保留原背景**（不做自动换纯色背景），
+     * 并自动上传到云端（同一账号换手机/重装后自动恢复，不用每次重新上传）。
      *
      * 说明：v2.30.0 曾尝试自动把背景换成纯色，但图生图模型抠图边缘不精细
      * （头发/衣物/鞋子边缘发虚、有涂抹感），经用户确认已**回退**为保留原图背景。
@@ -199,11 +216,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         refreshTryOnState()
+        // 新图 → 自动上传云端（已登录时）
+        syncModelPhotoToCloud()
+    }
+
+    /**
+     * 把模特底图上传到云端（自动同步）。
+     * - 未登录：不上传，提示「登录后可同步到云端」
+     * - 已登录：上传成功后标记已同步；失败保留本地并提示
+     * 上传前先压缩到合理尺寸（避免大图上传失败），再走云存储。
+     */
+    fun syncModelPhotoToCloud() {
+        val ctx = getApplication<Application>()
+        val path = ModelPhotoStore.getPath(ctx) ?: return
+        if (!cloud.isLoggedIn) {
+            _modelSyncMessage.value = "已保存到本地，登录云同步后可跨设备使用"
+            return
+        }
+        if (_modelUploading.value) return
+        viewModelScope.launch {
+            _modelUploading.value = true
+            _modelSyncMessage.value = "正在把模特照片同步到云端…"
+            try {
+                // 上传原图（若过大先压缩到 1600 长边）
+                val src = java.io.File(path)
+                val uploadPath = if (src.length() > 2_000_000) {
+                    val b64 = com.mohuan.app.ai.ImageBase64.encode(path, maxDim = 1600, quality = 88)
+                    if (b64 != null) {
+                        val tmp = java.io.File(ctx.filesDir, "model_photos/model_upload.jpg")
+                        tmp.writeBytes(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP))
+                        tmp.absolutePath
+                    } else path
+                } else path
+                val ok = cloud.modelPhoto.upload(uploadPath)
+                if (ok) {
+                    ModelPhotoStore.setCloudSynced(ctx, true)
+                    _modelCloudSynced.value = true
+                    _modelSyncMessage.value = "模特照片已同步到云端"
+                } else {
+                    ModelPhotoStore.setCloudSynced(ctx, false)
+                    _modelCloudSynced.value = false
+                    _modelSyncMessage.value = "上传云端失败，已保存在本地（稍后可重试）"
+                }
+            } catch (e: Exception) {
+                _modelSyncMessage.value = "上传云端失败：${e.message ?: "未知错误"}"
+            } finally {
+                _modelUploading.value = false
+            }
+        }
+    }
+
+    /**
+     * 从云端恢复模特底图（登录后/启动时调用）：
+     * 云端有底图且本地没有（或本地版本较旧/未同步）→ 下载覆盖本地。
+     * 返回 true 表示恢复成功。
+     */
+    fun restoreModelPhotoFromCloud() {
+        val ctx = getApplication<Application>()
+        if (!cloud.isLoggedIn) return
+        if (_modelUploading.value) return
+        viewModelScope.launch {
+            try {
+                val local = ModelPhotoStore.getPath(ctx)
+                // 本地已有且已同步 → 无需恢复
+                if (local != null && ModelPhotoStore.isCloudSynced(ctx)) return@launch
+                // 本地有但未同步（上传失败过）→ 先尝试上传本地
+                if (local != null && !ModelPhotoStore.isCloudSynced(ctx)) {
+                    syncModelPhotoToCloud()
+                    return@launch
+                }
+                // 本地没有 → 从云端下载
+                val dst = ModelPhotoStore.localFile(ctx)
+                val ok = cloud.modelPhoto.download(dst)
+                if (ok) {
+                    ModelPhotoStore.saveFromBytes(ctx, dst.readBytes())
+                    refreshTryOnState()
+                    _modelSyncMessage.value = "已从云端恢复模特照片"
+                }
+            } catch (e: Exception) {
+                // 静默失败，不影响使用
+            }
+        }
     }
 
     /** 清除模特底图提示 */
     fun clearModelBgError() {
         _modelBgError.value = null
+    }
+
+    /** 清除模特底图同步提示 */
+    fun clearModelSyncMessage() {
+        _modelSyncMessage.value = null
     }
 
     /**
@@ -543,7 +646,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _loginVerified.value = true // 刚登录成功，token 已验证有效
             if (ok) {
                 onResult(true, null)
-                // 登录成功后不再自动同步，由用户手动点按钮决定同步方向
+                // 登录成功：云端有模特底图时自动恢复到本地（换手机/重装不用重新上传）
+                restoreModelPhotoFromCloud()
+                // 登录成功后不再自动同步衣物，由用户手动点按钮决定同步方向
             } else {
                 onResult(false, "验证码错误或已过期，请重试")
             }

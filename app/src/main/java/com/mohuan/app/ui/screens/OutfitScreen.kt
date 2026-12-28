@@ -47,7 +47,8 @@ import kotlinx.coroutines.launch
 fun OutfitScreen(
     vm: MainViewModel,
     onAdd: () -> Unit,
-    onRequestLocation: (afterGrant: () -> Unit) -> Unit
+    onRequestLocation: (afterGrant: () -> Unit) -> Unit,
+    onOpenModelSettings: () -> Unit = {}
 ) {
     val weather by vm.weather.collectAsState()
     val recommendation by vm.recommendation.collectAsState()
@@ -62,17 +63,6 @@ fun OutfitScreen(
     val scenarioLoading by vm.scenarioLoading.collectAsState()
     var showCityDialog by remember { mutableStateOf(false) }
     var showAnchorPicker by remember { mutableStateOf(false) }
-    // 模特底图选择弹窗
-    var showModelPhotoPicker by remember { mutableStateOf(false) }
-    val appCtx = androidx.compose.ui.platform.LocalContext.current
-    // 相册选图：选一张全身照作为模特底图 → 自动把背景换成纯色（人物样貌不变）
-    val modelPhotoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            vm.setModelPhotoFromUri(uri)
-        }
-    }
     // 主界面场景搜索输入框的本地文本
     var scenarioInput by remember { mutableStateOf("") }
 
@@ -127,11 +117,7 @@ fun OutfitScreen(
             // 模特试穿入口：设置/更换模特底图（全身照，纯色背景）
             ModelTryOnEntry(
                 vm = vm,
-                onPickPhoto = {
-                    modelPhotoLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                }
+                onPickPhoto = onOpenModelSettings
             )
         }
 
@@ -603,8 +589,8 @@ private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
                 Text(
                     when {
                         bgError != null -> bgError!!
-                        hasModel -> "今日还可试穿 $remaining 次，点这里可更换底图"
-                        else -> "选一张全身照（建议背景简洁、纯色墙），点穿搭里的「模特试穿」看上身效果"
+                        hasModel -> "今日还可试穿 $remaining 次，点这里进入模特底图设置（可更换/同步云端）"
+                        else -> "点这里进入模特底图设置：上传全身照（自动同步云端），再看「模特试穿」"
                     },
                     fontSize = 12.sp,
                     color = if (bgError != null) AccentTerracotta else TextSecondary,

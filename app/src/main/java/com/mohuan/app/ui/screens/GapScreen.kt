@@ -71,7 +71,12 @@ fun GapScreen(vm: MainViewModel) {
                         Spacer(Modifier.width(14.dp))
                         Column {
                             Text("当前季节", fontSize = 12.sp, color = TextSecondary)
-                            Text("${wardrobe.size} 件衣物", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text(
+                                "当季 ${gap?.seasonItemCount ?: 0} 件 · 全部 ${wardrobe.size} 件",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -173,6 +178,7 @@ fun GapScreen(vm: MainViewModel) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun GapSuggestionCard(suggestion: GapSuggestion) {
     val priorityColor = when (suggestion.priority) {
@@ -197,7 +203,7 @@ private fun GapSuggestionCard(suggestion: GapSuggestion) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             Box(
                 modifier = Modifier
@@ -212,6 +218,76 @@ private fun GapSuggestionCard(suggestion: GapSuggestion) {
                 Text("${suggestion.category} · ${suggestion.season}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
                 Spacer(Modifier.height(3.dp))
                 Text(suggestion.reason, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+
+                // 建议补充的单品类型
+                if (suggestion.items.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.Top) {
+                        Text("建议单品", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 1.dp))
+                        Spacer(Modifier.width(8.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            suggestion.items.forEach { it ->
+                                Box(
+                                    modifier = Modifier
+                                        .background(AccentTerracotta.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(it, fontSize = 11.sp, color = AccentTerracotta)
+                                }
+                            }
+                        }
+                    }
+                }
+                // 建议颜色
+                if (suggestion.colors.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("建议颜色", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            suggestion.colors.forEach { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .background(AccentSage.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(c, fontSize = 11.sp, color = AccentSage)
+                                }
+                            }
+                        }
+                    }
+                }
+                // 建议风格
+                if (suggestion.styles.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("建议风格", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            suggestion.styles.forEach { s ->
+                                Box(
+                                    modifier = Modifier
+                                        .background(AccentOrange.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(s, fontSize = 11.sp, color = AccentOrange)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
