@@ -568,13 +568,12 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
 private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
     val hasModel by vm.hasModelPhoto.collectAsState()
     val remaining by vm.tryOnRemaining.collectAsState()
-    val bgProcessing by vm.modelBgProcessing.collectAsState()
     val bgError by vm.modelBgError.collectAsState()
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clickable(enabled = !bgProcessing, onClick = onPickPhoto),
+            .clickable(onClick = onPickPhoto),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
         shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -596,42 +595,21 @@ private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    when {
-                        bgProcessing -> "正在处理模特照片…"
-                        hasModel -> "模特试穿 · 已设置底图"
-                        else -> "模特试穿 · 设置你的全身照"
-                    },
+                    if (hasModel) "模特试穿 · 已设置底图" else "模特试穿 · 设置你的全身照",
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     color = TextPrimary
                 )
-                if (bgProcessing) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.5.dp,
-                            color = AccentTerracotta
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "正在自动把照片背景换成纯色（人物样貌保持不变）…",
-                            fontSize = 12.sp,
-                            color = TextSecondary,
-                            maxLines = 2
-                        )
-                    }
-                } else {
-                    Text(
-                        when {
-                            bgError != null -> bgError!!
-                            hasModel -> "今日还可试穿 $remaining 次，点这里可更换底图"
-                            else -> "选一张全身照，自动换成纯色背景（不改人物样貌），点穿搭里的「模特试穿」看上身效果"
-                        },
-                        fontSize = 12.sp,
-                        color = if (bgError != null) AccentTerracotta else TextSecondary,
-                        maxLines = 2
-                    )
-                }
+                Text(
+                    when {
+                        bgError != null -> bgError!!
+                        hasModel -> "今日还可试穿 $remaining 次，点这里可更换底图"
+                        else -> "选一张全身照（建议背景简洁、纯色墙），点穿搭里的「模特试穿」看上身效果"
+                    },
+                    fontSize = 12.sp,
+                    color = if (bgError != null) AccentTerracotta else TextSecondary,
+                    maxLines = 2
+                )
             }
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }

@@ -177,7 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return saved != null
     }
 
-    /** 模特底图换背景状态：正在把用户上传的全身照背景换成纯色（人物不变） */
+    /** 模特底图换背景状态（已停用自动换背景，保留字段避免界面引用报错） */
     private val _modelBgProcessing = MutableStateFlow(false)
     val modelBgProcessing: StateFlow<Boolean> = _modelBgProcessing.asStateFlow()
 
@@ -186,8 +186,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
 
     /**
-     * 设置模特底图（相册 Uri）：先把照片存为底图 → 自动把背景换成纯色（人物样貌保持不变）。
-     * 换背景失败时保留原图兜底（不阻断用户使用），并给出提示。
+     * 设置模特底图（相册 Uri）：保存用户上传的全身照，**保留原背景**（不做自动换纯色背景）。
+     *
+     * 说明：v2.30.0 曾尝试自动把背景换成纯色，但图生图模型抠图边缘不精细
+     * （头发/衣物/鞋子边缘发虚、有涂抹感），经用户确认已**回退**为保留原图背景。
      */
     fun setModelPhotoFromUri(uri: android.net.Uri) {
         val ctx = getApplication<Application>()
@@ -197,36 +199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         refreshTryOnState()
-        // 自动换纯色背景（后台进行，不阻塞界面）
-        _modelBgProcessing.value = true
-        _modelBgError.value = null
-        viewModelScope.launch {
-            try {
-                val tmpFile = java.io.File(ctx.filesDir, "model_photos/model_bg_tmp.jpg")
-                val bgResult = tryOnGen.removeBackground(saved, tmpFile)
-                if (bgResult != null) {
-                    // 换背景成功：用纯色背景的图替换模特底图
-                    val finalSaved = ModelPhotoStore.save(ctx, bgResult)
-                    // 删除临时文件
-                    runCatching { tmpFile.delete() }
-                    if (finalSaved != null) {
-                        refreshTryOnState()
-                    } else {
-                        _modelBgError.value = "换背景后保存失败，已保留原图"
-                    }
-                } else {
-                    // 换背景失败：保留原图，并提示（不阻断）
-                    _modelBgError.value = tryOnGen.lastError ?: "自动换纯色背景失败，已使用原图（不影响试穿）"
-                }
-            } catch (e: Exception) {
-                _modelBgError.value = "自动换背景失败：${e.message ?: "未知错误"}"
-            } finally {
-                _modelBgProcessing.value = false
-            }
-        }
     }
 
-    /** 清除模特底图换背景提示 */
+    /** 清除模特底图提示 */
     fun clearModelBgError() {
         _modelBgError.value = null
     }
