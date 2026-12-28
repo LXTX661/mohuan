@@ -179,13 +179,18 @@ class OutfitEngine {
             }
 
             // 主上装候选：排除掉纯内搭（BASE_LAYER），其余作为外层上装
+            // 但「马甲/羽绒马甲」属中间层：穿马甲时里面必须再有一件内层衣服，
+            // 所以马甲不能只当单件上装（否则会出现「马甲光着穿」的荒谬搭配）。
             val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
                 .ifEmpty { tops }
+            // 可单独作为上装穿的上装（不含马甲；马甲由下方中间层逻辑处理）
+            val normalTops = outerTops.filter { !Layering.isVest(it) }
+            val vestTops = outerTops.filter { Layering.isVest(it) }
 
             val topPicks = if (shuffle) {
-                outerTops.shuffled().take(4)
+                normalTops.shuffled().take(4)
             } else {
-                outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+                normalTops.sortedByDescending { tempFit(it, temp) }.take(4)
             }
             val bottomPicks = if (shuffle) {
                 bottoms.shuffled().take(4)
@@ -215,22 +220,30 @@ class OutfitEngine {
 
                     // 每件外套各生成一套搭配，让用户能看到不同外套的组合
                     for (out in outerCandidates) {
+                        // 马甲作为「中间层」：内搭 → 上装 → 马甲 → 外套。
+                        // 只有这套已经有了内搭 inner（里层有一件衣服）时，马甲才参与（避免「马甲光着穿」）。
+                        // 马甲 1 件即可（避免组合爆炸），按温度挑最合适的。
+                        val midVest: ClothingItem? = if (layer.needLayering && inner != null && vestTops.isNotEmpty()) {
+                            vestTops.sortedByDescending { tempFit(it, temp) }.firstOrNull()
+                        } else null
+
                         // 鞋：在一套搭配的上下装/外套之间轮换不同鞋（多双鞋时），并考虑配色/风格协调
-                        val outfitColors = listOfNotNull(top.color, bottom.color, out?.color, inner?.color)
-                        val outfitStyles = listOfNotNull(top.styleTags, bottom.styleTags, out?.styleTags, inner?.styleTags)
+                        val outfitColors = listOfNotNull(top.color, bottom.color, out?.color, inner?.color, midVest?.color)
+                        val outfitStyles = listOfNotNull(top.styleTags, bottom.styleTags, out?.styleTags, inner?.styleTags, midVest?.styleTags)
                             .flatMap { it.split(",").map { s -> s.trim() }.filter { s -> s.isNotBlank() } }
                         val shoe = pickShoesFor(shoes, condition, temp, outfitColors, outfitStyles, usedShoeIds)
                         val acc = pickAccessory(accessories, condition, temp)
 
-                        val items = listOfNotNull(inner, top, out, bottom, shoe, acc)
+                        val items = listOfNotNull(inner, top, midVest, out, bottom, shoe, acc)
                         val score = jitterScore(scoreOutfit(items))
 
                         val name = when {
+                            midVest != null -> "保暖叠穿"
                             layer.needLayering && inner != null -> "保暖叠穿"
                             out != null -> "外套搭配"
                             else -> if (score >= 70) "日常推荐" else "基础搭配"
                         }
-                        val reason = buildReason(layer, inner, top, out, bottom)
+                        val reason = buildReason(layer, inner, top, out, bottom, midVest)
 
                         result.add(
                             Outfit(
@@ -244,7 +257,8 @@ class OutfitEngine {
                                 reason = reason,
                                 tags = buildTags(top, bottom, inner),
                                 inner = inner,
-                                score = score
+                                score = score,
+                                vest = midVest
                             )
                         )
                     }
@@ -610,7 +624,14 @@ class OutfitEngine {
         return list.firstOrNull()
     }
 
-    private fun buildReason(layer: Layer, inner: ClothingItem?, top: ClothingItem?, out: ClothingItem?, bottom: ClothingItem?): String {
+    private fun buildReason(
+        layer: Layer,
+        inner: ClothingItem?,
+        top: ClothingItem?,
+        out: ClothingItem?,
+        bottom: ClothingItem?,
+        vest: ClothingItem? = null
+    ): String {
         val sb = StringBuilder(layer.reason)
         if (inner != null && top != null) {
             sb.append("，内搭").append(inner.subtype.ifBlank { "打底" })
@@ -618,6 +639,8 @@ class OutfitEngine {
         } else if (top != null) {
             sb.append("，").append(top.subtype.ifBlank { "上装" })
         }
+        // 马甲是中间层：上装/内搭之外、外套之内
+        if (vest != null) sb.append(" + ").append(vest.subtype.ifBlank { "马甲" })
         if (out != null) sb.append(" + ").append(out.subtype.ifBlank { "外套" })
         if (bottom != null) sb.append(" + ").append(bottom.subtype.ifBlank { "下装" })
         return sb.toString()
@@ -683,7 +706,11 @@ class OutfitEngine {
             // 选中的是「上装」：固定为上装，补齐下装 + 鞋子（+ 外套）
             ClothingCategory.TOP -> {
                 val isInner = anchor.subtype == ClothingSubtype.BASE_LAYER.label
+                // 选中的是马甲：马甲必须穿在内搭之上、外套之下 —— 必须再补一件内搭（内层）和外套
+                val isVest = Layering.isVest(anchor)
                 val bottomPicks = if (shuffle) bottoms.take(4) else bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+                // 马甲场景的内搭候选：真正的内层（打底/长袖T/毛衣/卫衣都可作马甲里的衣服）
+                val vestInnerCandidates = tops.filter { !Layering.isVest(it) }
                 for (bottom in bottomPicks) {
                     if (!colorHarmony(anchor.color, bottom.color)) continue
                     val outers = outerOptions(outerwear, temp, shuffle)
@@ -694,21 +721,39 @@ class OutfitEngine {
                         } else {
                             anchor to null
                         }
+                        // 马甲：作为中间层，里面必须穿一件内搭
+                        val vest = if (isVest) anchor else null
+                        val midInner = vest?.let { pickInner(vestInnerCandidates, it, temp) }
                         val shoe = pickShoesFor(
                             shoes, condition, temp,
-                            listOfNotNull(bottom.color, out?.color, anchor.color),
-                            stylesOf(bottom, out, anchor), usedShoeIds
+                            listOfNotNull(bottom.color, out?.color, anchor.color, midInner?.color),
+                            stylesOf(bottom, out, anchor, midInner), usedShoeIds
                         )
-                        val items = listOfNotNull(inner, top, out, bottom, shoe)
+                        val items = if (vest != null) {
+                            listOfNotNull(midInner, vest, out, bottom, shoe)
+                        } else {
+                            listOfNotNull(inner, top, out, bottom, shoe)
+                        }
                         result.add(
                             Outfit(
-                                name = if (out != null) "外套搭配" else "日常搭配",
-                                top = top, outerwear = out, bottom = bottom, dress = null,
+                                name = when {
+                                    vest != null && out != null -> "马甲叠穿"
+                                    out != null -> "外套搭配"
+                                    else -> "日常搭配"
+                                },
+                                top = if (vest != null) null else top,
+                                outerwear = out, bottom = bottom, dress = null,
                                 shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
-                                reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」为核心搭配",
-                                tags = buildTags(top ?: anchor, bottom, inner),
-                                inner = inner,
-                                score = jitterScore(scoreOutfit(items))
+                                reason = if (vest != null) {
+                                    "以你选的「${anchor.subtype.ifBlank { anchor.category }}」为中间层：内搭 + 马甲" +
+                                        (if (out != null) " + ${out.subtype.ifBlank { "外套" }}" else "")
+                                } else {
+                                    "以你选的「${anchor.subtype.ifBlank { anchor.category }}」为核心搭配"
+                                },
+                                tags = buildTags(top ?: anchor, bottom, if (vest != null) midInner else inner),
+                                inner = if (vest != null) midInner else inner,
+                                score = jitterScore(scoreOutfit(items)),
+                                vest = vest
                             )
                         )
                     }
@@ -722,8 +767,10 @@ class OutfitEngine {
                         it.subtype == ClothingSubtype.SWEATSHIRT.label ||
                         it.subtype == ClothingSubtype.T_SHIRT.label
                 }
-                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
-                    .ifEmpty { tops }
+                // 主上装候选：排除纯内搭（BASE_LAYER）和马甲（马甲是中间层，单独处理）
+                val outerTops = tops.filter {
+                    it.subtype != ClothingSubtype.BASE_LAYER.label && !Layering.isVest(it)
+                }.ifEmpty { tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }.ifEmpty { tops } }
                 val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
                 val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
@@ -732,10 +779,14 @@ class OutfitEngine {
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                         val shoe = pickShoesFor(
                             shoes, condition, temp,
-                            listOfNotNull(top.color, anchor.color, bottom.color),
+                            listOfNotNull(top.color, anchor.color, bottom.color, inner?.color),
                             stylesOf(top, anchor, bottom, inner), usedShoeIds
                         )
-                        val items = listOfNotNull(inner, top, anchor, bottom, shoe)
+                        // 中间层马甲：外套分支里若有马甲且本套有内搭，作为中间层穿在内搭与外套之间
+                        val vest = if (layer.needLayering && inner != null) {
+                            tops.filter { Layering.isVest(it) }.sortedByDescending { tempFit(it, temp) }.firstOrNull()
+                        } else null
+                        val items = listOfNotNull(inner, top, vest, anchor, bottom, shoe)
                         result.add(
                             Outfit(
                                 name = "外套搭配",
@@ -744,7 +795,8 @@ class OutfitEngine {
                                 reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为外套",
                                 tags = buildTags(top, bottom, inner),
                                 inner = inner,
-                                score = jitterScore(scoreOutfit(items))
+                                score = jitterScore(scoreOutfit(items)),
+                                vest = vest
                             )
                         )
                     }
@@ -758,29 +810,35 @@ class OutfitEngine {
                         it.subtype == ClothingSubtype.SWEATSHIRT.label ||
                         it.subtype == ClothingSubtype.T_SHIRT.label
                 }
-                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
-                    .ifEmpty { tops }
+                // 主上装候选排除马甲（马甲是中间层，不能当单件上装穿）
+                val outerTops = tops.filter {
+                    it.subtype != ClothingSubtype.BASE_LAYER.label && !Layering.isVest(it)
+                }.ifEmpty { tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }.ifEmpty { tops } }
                 val topPicks = if (shuffle) outerTops.take(4) else outerTops.sortedByDescending { tempFit(it, temp) }.take(4)
+                // 中间层马甲（有内搭时参与）
+                val vestHere = tops.filter { Layering.isVest(it) }.sortedByDescending { tempFit(it, temp) }.firstOrNull()
                 for (top in topPicks) {
                     if (!colorHarmony(top.color, anchor.color)) continue
                     val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                     val outers = outerOptions(outerwear, temp, shuffle)
                     for (out in outers) {
+                        val vest = if (layer.needLayering && inner != null) vestHere else null
                         val shoe = pickShoesFor(
                             shoes, condition, temp,
-                            listOfNotNull(top.color, anchor.color, out?.color),
-                            stylesOf(top, anchor, out, inner), usedShoeIds
+                            listOfNotNull(top.color, anchor.color, out?.color, inner?.color, vest?.color),
+                            stylesOf(top, anchor, out, inner, vest), usedShoeIds
                         )
-                        val items = listOfNotNull(inner, top, out, anchor, shoe)
+                        val items = listOfNotNull(inner, top, vest, out, anchor, shoe)
                         result.add(
                             Outfit(
-                                name = if (out != null) "外套搭配" else "日常搭配",
+                                name = if (out != null || vest != null) "外套搭配" else "日常搭配",
                                 top = top, outerwear = out, bottom = anchor, dress = null,
                                 shoes = shoe, accessory = pickAccessory(accessories, condition, temp),
                                 reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为下装",
                                 tags = buildTags(top, anchor, inner),
                                 inner = inner,
-                                score = jitterScore(scoreOutfit(items))
+                                score = jitterScore(scoreOutfit(items)),
+                                vest = vest
                             )
                         )
                     }
@@ -817,8 +875,10 @@ class OutfitEngine {
                         it.subtype == ClothingSubtype.SWEATSHIRT.label ||
                         it.subtype == ClothingSubtype.T_SHIRT.label
                 }
-                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
-                    .ifEmpty { tops }
+                // 主上装候选排除马甲（马甲是中间层，不能当单件上装穿）
+                val outerTops = tops.filter {
+                    it.subtype != ClothingSubtype.BASE_LAYER.label && !Layering.isVest(it)
+                }.ifEmpty { tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }.ifEmpty { tops } }
                 val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
                 val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
@@ -827,7 +887,11 @@ class OutfitEngine {
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                         val outers = outerOptions(outerwear, temp, shuffle)
                         for (out in outers) {
-                            val items = listOfNotNull(inner, top, out, bottom, anchor)
+                            // 中间层马甲（有内搭时参与）
+                            val vest = if (layer.needLayering && inner != null) {
+                                tops.filter { Layering.isVest(it) }.sortedByDescending { tempFit(it, temp) }.firstOrNull()
+                            } else null
+                            val items = listOfNotNull(inner, top, vest, out, bottom, anchor)
                             result.add(
                                 Outfit(
                                     name = if (out != null) "外套搭配" else "日常搭配",
@@ -836,7 +900,8 @@ class OutfitEngine {
                                     reason = "以你选的「${anchor.subtype.ifBlank { anchor.category }}」作为鞋子",
                                     tags = buildTags(top, bottom, inner),
                                     inner = inner,
-                                    score = jitterScore(scoreOutfit(items))
+                                    score = jitterScore(scoreOutfit(items)),
+                                    vest = vest
                                 )
                             )
                         }
@@ -851,8 +916,10 @@ class OutfitEngine {
                         it.subtype == ClothingSubtype.SWEATSHIRT.label ||
                         it.subtype == ClothingSubtype.T_SHIRT.label
                 }
-                val outerTops = tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }
-                    .ifEmpty { tops }
+                // 主上装候选排除马甲（马甲是中间层，不能当单件上装穿）
+                val outerTops = tops.filter {
+                    it.subtype != ClothingSubtype.BASE_LAYER.label && !Layering.isVest(it)
+                }.ifEmpty { tops.filter { it.subtype != ClothingSubtype.BASE_LAYER.label }.ifEmpty { tops } }
                 val topPicks = if (shuffle) outerTops.take(3) else outerTops.sortedByDescending { tempFit(it, temp) }.take(3)
                 val bottomPicks = if (shuffle) bottoms.take(3) else bottoms.sortedByDescending { tempFit(it, temp) }.take(3)
                 for (top in topPicks) {
@@ -861,12 +928,16 @@ class OutfitEngine {
                         val inner = if (layer.needLayering) pickInner(innerCandidates, top, temp) else null
                         val outers = outerOptions(outerwear, temp, shuffle)
                         for (out in outers) {
+                            // 中间层马甲（有内搭时参与）
+                            val vest = if (layer.needLayering && inner != null) {
+                                tops.filter { Layering.isVest(it) }.sortedByDescending { tempFit(it, temp) }.firstOrNull()
+                            } else null
                             val shoe = pickShoesFor(
                                 shoes, condition, temp,
-                                listOfNotNull(top.color, bottom.color, out?.color),
-                                stylesOf(top, bottom, out, inner), usedShoeIds
+                                listOfNotNull(top.color, bottom.color, out?.color, vest?.color),
+                                stylesOf(top, bottom, out, inner, vest), usedShoeIds
                             )
-                            val items = listOfNotNull(inner, top, out, bottom, shoe, anchor)
+                            val items = listOfNotNull(inner, top, vest, out, bottom, shoe, anchor)
                             result.add(
                                 Outfit(
                                     name = "配饰搭配",
@@ -876,7 +947,8 @@ class OutfitEngine {
                                     reason = "以你选的配饰为点缀",
                                     tags = buildTags(top, bottom, inner),
                                     inner = inner,
-                                    score = jitterScore(scoreOutfit(items))
+                                    score = jitterScore(scoreOutfit(items)),
+                                    vest = vest
                                 )
                             )
                         }

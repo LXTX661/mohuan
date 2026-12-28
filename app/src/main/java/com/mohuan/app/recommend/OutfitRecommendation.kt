@@ -28,9 +28,15 @@ data class Outfit(
     /** 这套搭配的风格（如「休闲简约」「通勤知性」） */
     val style: String = "",
     /** 这套搭配适合的场景（可多个，如「上班通勤」「周末逛街」「约会」） */
-    val scenes: List<String> = emptyList()
+    val scenes: List<String> = emptyList(),
+    /**
+     * 中间层马甲（羽绒马甲等）：穿在内搭/上装之外、外套之内。
+     * 层级顺序：内搭 inner → 上装 top → 中间层 vest → 外套 outerwear。
+     * 若存在马甲，马甲一定要穿在最里层（内搭）之上、外套之下，绝不能套在外套外面。
+     */
+    val vest: ClothingItem? = null
 ) {
-    /** 组成这套穿搭的所有衣物 */
+    /** 组成这套穿搭的所有衣物（按穿搭层级从里到外排列：内搭→上装→马甲→外套→下装→鞋→配饰） */
     val items: List<ClothingItem>
-        get() = listOfNotNull(inner, top, outerwear, bottom, dress, shoes, accessory)
+        get() = listOfNotNull(inner, top, vest, outerwear, bottom, dress, shoes, accessory)
 }

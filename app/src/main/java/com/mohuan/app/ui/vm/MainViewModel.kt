@@ -63,9 +63,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _tryOnResults = MutableStateFlow<Map<String, String>>(emptyMap())
     val tryOnResults: StateFlow<Map<String, String>> = _tryOnResults.asStateFlow()
 
-    /** 模特试穿失败原因（透传给界面提示） */
-    private val _tryOnError = MutableStateFlow<String?>(null)
-    val tryOnError: StateFlow<String?> = _tryOnError.asStateFlow()
+    /** 模特试穿失败原因（透传给界面提示）：搭配指纹 → 错误信息（只在该套搭配上显示） */
+    private val _tryOnError = MutableStateFlow<Map<String, String>>(emptyMap())
+    val tryOnError: StateFlow<Map<String, String>> = _tryOnError.asStateFlow()
+
+    /** 设置某套搭配的试穿失败提示（key 为空则忽略） */
+    private fun setTryOnError(cacheName: String?, msg: String?) {
+        if (cacheName == null) return
+        _tryOnError.value = if (msg == null) _tryOnError.value - cacheName
+        else _tryOnError.value + (cacheName to msg)
+    }
 
     /** 今日剩余试穿次数（每天上限见 TryOnQuota.MAX_PER_DAY） */
     private val _tryOnRemaining = MutableStateFlow(com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY)
@@ -170,6 +177,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return saved != null
     }
 
+    /** 模特底图换背景状态：正在把用户上传的全身照背景换成纯色（人物不变） */
+    private val _modelBgProcessing = MutableStateFlow(false)
+    val modelBgProcessing: StateFlow<Boolean> = _modelBgProcessing.asStateFlow()
+
+    /** 模特底图换背景失败提示（可空） */
+    private val _modelBgError = MutableStateFlow<String?>(null)
+    val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
+
+    /**
+     * 设置模特底图（相册 Uri）：先把照片存为底图 → 自动把背景换成纯色（人物样貌保持不变）。
+     * 换背景失败时保留原图兜底（不阻断用户使用），并给出提示。
+     */
+    fun setModelPhotoFromUri(uri: android.net.Uri) {
+        val ctx = getApplication<Application>()
+        val saved = ModelPhotoStore.saveFromUri(ctx, uri)
+        if (saved == null) {
+            _modelBgError.value = "照片保存失败，请重试"
+            return
+        }
+        refreshTryOnState()
+        // 自动换纯色背景（后台进行，不阻塞界面）
+        _modelBgProcessing.value = true
+        _modelBgError.value = null
+        viewModelScope.launch {
+            try {
+                val tmpFile = java.io.File(ctx.filesDir, "model_photos/model_bg_tmp.jpg")
+                val bgResult = tryOnGen.removeBackground(saved, tmpFile)
+                if (bgResult != null) {
+                    // 换背景成功：用纯色背景的图替换模特底图
+                    val finalSaved = ModelPhotoStore.save(ctx, bgResult)
+                    // 删除临时文件
+                    runCatching { tmpFile.delete() }
+                    if (finalSaved != null) {
+                        refreshTryOnState()
+                    } else {
+                        _modelBgError.value = "换背景后保存失败，已保留原图"
+                    }
+                } else {
+                    // 换背景失败：保留原图，并提示（不阻断）
+                    _modelBgError.value = tryOnGen.lastError ?: "自动换纯色背景失败，已使用原图（不影响试穿）"
+                }
+            } catch (e: Exception) {
+                _modelBgError.value = "自动换背景失败：${e.message ?: "未知错误"}"
+            } finally {
+                _modelBgProcessing.value = false
+            }
+        }
+    }
+
+    /** 清除模特底图换背景提示 */
+    fun clearModelBgError() {
+        _modelBgError.value = null
+    }
+
     /**
      * 「模特试穿」：把一套搭配穿到模特身上。
      *
@@ -191,14 +252,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val modelPath = ModelPhotoStore.getPath(ctx)
         if (modelPath == null) {
-            val msg = "还没有设置模特照片，请先在「我的 → 模特试穿」里上传一张全身照"
-            _tryOnError.value = msg
+            val msg = "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照"
+            setTryOnError(cacheName, msg)
             onResult(false, msg)
             return
         }
         if (TryOnQuota.remaining(ctx) <= 0) {
             val msg = "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧"
-            _tryOnError.value = msg
+            setTryOnError(cacheName, msg)
             onResult(false, msg)
             return
         }
@@ -207,7 +268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _tryOnGenerating.value = cacheName
-        _tryOnError.value = null
+        setTryOnError(cacheName, null)
         viewModelScope.launch {
             try {
                 val saveDir = java.io.File(ctx.filesDir, "tryon_cache")
@@ -220,12 +281,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onResult(true, result)
                 } else {
                     val msg = tryOnGen.lastError ?: "试穿生成失败，请稍后重试"
-                    _tryOnError.value = msg
+                    setTryOnError(cacheName, msg)
                     onResult(false, msg)
                 }
             } catch (e: Exception) {
                 val msg = "试穿生成失败：${e.message ?: "未知错误"}"
-                _tryOnError.value = msg
+                setTryOnError(cacheName, msg)
+                onResult(false, msg)
+            } finally {
+                _tryOnGenerating.value = null
+            }
+        }
+    }
+
+    /**
+     * 「重新生成」模特试穿：忽略缓存、重新调接口生成一张（消耗 1 次每日次数）。
+     * 生成中的状态同样通过 [tryOnGenerating] 反馈，结果覆盖旧的试穿图。
+     */
+    fun regenerateTryOn(
+        cacheName: String,
+        items: List<Pair<String, String>>,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val ctx = getApplication<Application>()
+        val modelPath = ModelPhotoStore.getPath(ctx)
+        if (modelPath == null) {
+            val msg = "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照"
+            setTryOnError(cacheName, msg)
+            onResult(false, msg)
+            return
+        }
+        if (TryOnQuota.remaining(ctx) <= 0) {
+            val msg = "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧"
+            setTryOnError(cacheName, msg)
+            onResult(false, msg)
+            return
+        }
+        if (_tryOnGenerating.value != null) {
+            onResult(false, null)
+            return
+        }
+        _tryOnGenerating.value = cacheName
+        setTryOnError(cacheName, null)
+        viewModelScope.launch {
+            try {
+                val saveDir = java.io.File(ctx.filesDir, "tryon_cache")
+                // 重新生成：用带时间戳的缓存名，绕过旧缓存并生成新文件
+                val newCacheName = "${cacheName}_${System.currentTimeMillis()}"
+                val result = tryOnGen.generate(modelPath, items, saveDir, newCacheName)
+                if (result != null) {
+                    TryOnQuota.consume(ctx)
+                    _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    _tryOnResults.value = _tryOnResults.value + (cacheName to result)
+                    // 清理旧的缓存文件（避免 tryon_cache 越积越多）
+                    runCatching {
+                        val old = java.io.File(saveDir, "$cacheName.jpg")
+                        if (old.exists()) old.delete()
+                    }
+                    onResult(true, result)
+                } else {
+                    val msg = tryOnGen.lastError ?: "试穿生成失败，请稍后重试"
+                    setTryOnError(cacheName, msg)
+                    onResult(false, msg)
+                }
+            } catch (e: Exception) {
+                val msg = "试穿生成失败：${e.message ?: "未知错误"}"
+                setTryOnError(cacheName, msg)
                 onResult(false, msg)
             } finally {
                 _tryOnGenerating.value = null
@@ -235,7 +356,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 清除试穿失败提示 */
     fun clearTryOnError() {
-        _tryOnError.value = null
+        _tryOnError.value = emptyMap()
     }
 
     /**

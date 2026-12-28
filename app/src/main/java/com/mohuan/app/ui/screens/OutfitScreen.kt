@@ -65,18 +65,12 @@ fun OutfitScreen(
     // 模特底图选择弹窗
     var showModelPhotoPicker by remember { mutableStateOf(false) }
     val appCtx = androidx.compose.ui.platform.LocalContext.current
-    // 相册选图：选一张全身照作为模特底图（选完立即保存并刷新状态）
+    // 相册选图：选一张全身照作为模特底图 → 自动把背景换成纯色（人物样貌不变）
     val modelPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val saved = com.mohuan.app.ai.ModelPhotoStore.saveFromUri(appCtx, uri)
-            if (saved != null) {
-                vm.refreshTryOnState()
-                android.widget.Toast.makeText(appCtx, "模特照片已保存，可以开始试穿了", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                android.widget.Toast.makeText(appCtx, "图片保存失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
-            }
+            vm.setModelPhotoFromUri(uri)
         }
     }
     // 主界面场景搜索输入框的本地文本
@@ -574,11 +568,13 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
 private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
     val hasModel by vm.hasModelPhoto.collectAsState()
     val remaining by vm.tryOnRemaining.collectAsState()
+    val bgProcessing by vm.modelBgProcessing.collectAsState()
+    val bgError by vm.modelBgError.collectAsState()
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clickable(onClick = onPickPhoto),
+            .clickable(enabled = !bgProcessing, onClick = onPickPhoto),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
         shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -600,18 +596,42 @@ private fun ModelTryOnEntry(vm: MainViewModel, onPickPhoto: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (hasModel) "模特试穿 · 已设置底图" else "模特试穿 · 设置你的全身照",
+                    when {
+                        bgProcessing -> "正在处理模特照片…"
+                        hasModel -> "模特试穿 · 已设置底图"
+                        else -> "模特试穿 · 设置你的全身照"
+                    },
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     color = TextPrimary
                 )
-                Text(
-                    if (hasModel) "今日还可试穿 $remaining 次，点这里可更换底图"
-                    else "选一张纯色背景的全身照，点穿搭里的「模特试穿」就能看到上身效果",
-                    fontSize = 12.sp,
-                    color = TextSecondary,
-                    maxLines = 2
-                )
+                if (bgProcessing) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp,
+                            color = AccentTerracotta
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "正在自动把照片背景换成纯色（人物样貌保持不变）…",
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                            maxLines = 2
+                        )
+                    }
+                } else {
+                    Text(
+                        when {
+                            bgError != null -> bgError!!
+                            hasModel -> "今日还可试穿 $remaining 次，点这里可更换底图"
+                            else -> "选一张全身照，自动换成纯色背景（不改人物样貌），点穿搭里的「模特试穿」看上身效果"
+                        },
+                        fontSize = 12.sp,
+                        color = if (bgError != null) AccentTerracotta else TextSecondary,
+                        maxLines = 2
+                    )
+                }
             }
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }
@@ -864,7 +884,8 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
     }
     val tryOnPath = tryOnResults[tryOnKey]
     val tryOnBusy = tryOnGenerating == tryOnKey
-    val tryOnError by vm.tryOnError.collectAsState()
+    val tryOnErrorMap by vm.tryOnError.collectAsState()
+    val tryOnError = tryOnErrorMap[tryOnKey]
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // 试穿预览大图（可缩放）
     showTryOnPreview?.let { p ->
@@ -978,24 +999,49 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
             // ===== 模特试穿 =====
             Spacer(Modifier.height(12.dp))
             when {
-                // 已生成过：展示模特试穿图（点击可看大图/放大）+ 重新生成
+                // 已生成过：不再占地方展示大图 —— 只显示两枚按钮「查看 / 重新生成」
                 tryOnPath != null -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("模特试穿效果", fontSize = 12.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text("点击图片可放大", fontSize = 11.sp, color = TextSecondary.copy(alpha = 0.7f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showTryOnPreview = tryOnPath },
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("查看", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (tryOnRemaining <= 0) {
+                                    android.widget.Toast.makeText(
+                                        ctx,
+                                        "今日试穿次数已用完（每天 ${com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY} 次），明天再来",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    val items = outfit.items.map { it.photoPath to describeItem(it) }
+                                    vm.regenerateTryOn(tryOnKey, items)
+                                }
+                            },
+                            enabled = !tryOnBusy,
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (tryOnBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTerracotta)
+                                Spacer(Modifier.width(6.dp))
+                                Text("生成中…", fontSize = 13.sp, color = AccentTerracotta)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("重新生成", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    AsyncImage(
-                        model = tryOnPath,
-                        contentDescription = "模特试穿效果",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(260.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showTryOnPreview = tryOnPath }
-                    )
                 }
                 // 正在生成
                 tryOnBusy -> {
@@ -1020,7 +1066,7 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
                             if (!hasModelPhoto) {
                                 android.widget.Toast.makeText(
                                     ctx,
-                                    "还没有设置模特照片，请先在「衣橱页左上角」上传一张全身照",
+                                    "还没有设置模特照片，请先在「穿搭页顶部」上传一张全身照",
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()
                                 return@OutlinedButton
@@ -1056,8 +1102,8 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
                     }
                 }
             }
-            // 失败提示
-            if (tryOnError != null && !tryOnBusy && tryOnPath == null) {
+            // 失败提示（只显示这一套搭配自己的失败）
+            if (tryOnError != null && !tryOnBusy) {
                 Spacer(Modifier.height(4.dp))
                 Text(tryOnError!!, fontSize = 11.sp, color = AccentTerracotta)
             }
@@ -1065,15 +1111,17 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
     }
 }
 
-/** 给衣物生成一句描述（试穿指令里用），如「上装-白色卫衣」 */
+/** 给衣物生成一句描述（试穿指令里用），如「上装-白色卫衣」「中间层马甲-黑色马甲」 */
 private fun describeItem(item: ClothingItem): String {
-    val role = when (item.category) {
-        "上装" -> "上装"
-        "下装" -> "下装"
-        "外套" -> "外套"
-        "连衣裙" -> "连衣裙"
-        "鞋子" -> "鞋子"
-        "配饰" -> "配饰"
+    val isVest = com.mohuan.app.recommend.Layering.isVest(item)
+    val role = when {
+        isVest -> "中间层马甲"   // 马甲：内搭之外、外套之内
+        item.category == "上装" -> "上装"
+        item.category == "下装" -> "下装"
+        item.category == "外套" -> "外套（最外层）"
+        item.category == "连衣裙" -> "连衣裙"
+        item.category == "鞋子" -> "鞋子"
+        item.category == "配饰" -> "配饰"
         else -> "衣物"
     }
     val type = when {

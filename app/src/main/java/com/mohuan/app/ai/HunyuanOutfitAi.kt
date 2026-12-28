@@ -23,7 +23,7 @@ class HunyuanOutfitAi : OutfitAi {
     private val client = HunyuanClient()
 
     private val systemPrompt = """
-        你是一位审美在线的专业穿搭顾问。用户会给你：当前天气、衣橱衣物清单（含图片）、以及若干套候选搭配（每套列出具体衣物及其角色：内搭/上装/外套/下装/鞋子，含颜色/厚度/风格，并标注每件对应的是第几张图片）。
+        你是一位审美在线的专业穿搭顾问。用户会给你：当前天气、衣橱衣物清单（含图片）、以及若干套候选搭配（每套列出具体衣物及其角色：内搭/上装/马甲/外套/下装/鞋子，含颜色/厚度/风格，并标注每件对应的是第几张图片）。
 
         ⚠️ 重点：你会同时收到这些衣物的「照片」。**请优先看你从照片里实际看到的颜色、款式、面料、版型、印花来判断**，文字里的「颜色/细分/风格」只是用户录入的信息，可能有偏差或过时——以图片为准，文字为辅。
 
@@ -31,6 +31,9 @@ class HunyuanOutfitAi : OutfitAi {
         第一步【合理性校验】——逐套检查有没有硬伤，有则 valid=false：
         - 结构残缺：缺少上装或缺少下装（裤子/裙子）
         - 荒谬叠穿：内搭和外层上装是同类厚衣物（如「毛衣+毛衣」「卫衣+卫衣」），或穿了两件厚外套
+        - **叠穿层级错误（重点）**：正确层级从里到外是 内搭 → 上装 → 马甲/羽绒马甲 → 外套 → 下装 → 鞋。
+          马甲/羽绒马甲是「中间层」，必须穿在外套里面、内搭外面；**绝不能把马甲穿在羽绒服等外套外面**；
+          穿马甲时里面必须有一件内搭/上装（不能光着穿马甲）。若一套里「马甲被当成最外层」或「马甲+外套层级颠倒」，判 valid=false。
         - 与天气/季节矛盾：严寒只穿短袖、炎热叠穿羽绒服；「夏季」推荐里出现毛衣/羽绒服/厚裤
         - 鞋子季节不符：冬天/低温却配了凉鞋、拖鞋、单薄的夏季鞋；夏天却配雪地靴/厚靴（按气温判断，明显不合适的鞋判 valid=false）
         - 明显撞色：饱和互补色硬碰（红+绿、黄+紫、橙+蓝等）
@@ -153,6 +156,7 @@ class HunyuanOutfitAi : OutfitAi {
             }
             o.inner?.let { parts.add("内搭:${ref(it)}") }
             o.top?.let { parts.add("上装:${ref(it)}") }
+            o.vest?.let { parts.add("马甲:${ref(it)}") }
             o.outerwear?.let { parts.add("外套:${ref(it)}") }
             o.bottom?.let { parts.add("下装:${ref(it)}") }
             o.dress?.let { parts.add("连衣裙:${ref(it)}") }
@@ -255,6 +259,7 @@ class HunyuanOutfitAi : OutfitAi {
             }
             o.inner?.let { parts.add("内搭:${ref(it)}") }
             o.top?.let { parts.add("上装:${ref(it)}") }
+            o.vest?.let { parts.add("马甲:${ref(it)}") }
             o.outerwear?.let { parts.add("外套:${ref(it)}") }
             o.bottom?.let { parts.add("下装:${ref(it)}") }
             o.dress?.let { parts.add("连衣裙:${ref(it)}") }
