@@ -147,6 +147,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
 
+    // ===== 模特底图（云端同步 / 试穿）状态：必须声明在 init 之前，
+    // 因为 init 会调用 refreshTryOnState()/restoreModelPhotoFromCloud() 访问它们（v2.31.0 曾因声明在 init 后导致启动闪退） =====
+
+    /** 模特底图云端同步状态：是否已上传到云端（换手机/重装后可登录恢复） */
+    private val _modelCloudSynced = MutableStateFlow(false)
+    val modelCloudSynced: StateFlow<Boolean> = _modelCloudSynced.asStateFlow()
+
+    /** 模特底图上传中 */
+    private val _modelUploading = MutableStateFlow(false)
+    val modelUploading: StateFlow<Boolean> = _modelUploading.asStateFlow()
+
+    /** 模特底图云端同步提示（成功/失败原因） */
+    private val _modelSyncMessage = MutableStateFlow<String?>(null)
+    val modelSyncMessage: StateFlow<String?> = _modelSyncMessage.asStateFlow()
+
+    /** 模特底图换背景状态（已停用自动换背景，保留字段避免界面引用报错） */
+    private val _modelBgProcessing = MutableStateFlow(false)
+    val modelBgProcessing: StateFlow<Boolean> = _modelBgProcessing.asStateFlow()
+
+    /** 模特底图换背景失败提示（可空） */
+    private val _modelBgError = MutableStateFlow<String?>(null)
+    val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
+
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
@@ -172,18 +195,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _modelCloudSynced.value = ModelPhotoStore.isCloudSynced(ctx)
     }
 
-    /** 模特底图云端同步状态：是否已上传到云端（换手机/重装后可登录恢复） */
-    private val _modelCloudSynced = MutableStateFlow(false)
-    val modelCloudSynced: StateFlow<Boolean> = _modelCloudSynced.asStateFlow()
-
-    /** 模特底图上传中 */
-    private val _modelUploading = MutableStateFlow(false)
-    val modelUploading: StateFlow<Boolean> = _modelUploading.asStateFlow()
-
-    /** 模特底图云端同步提示（成功/失败原因） */
-    private val _modelSyncMessage = MutableStateFlow<String?>(null)
-    val modelSyncMessage: StateFlow<String?> = _modelSyncMessage.asStateFlow()
-
     /** 设置/更换模特底图（用户上传的全身照） */
     fun setModelPhoto(path: String): Boolean {
         val ctx = getApplication<Application>()
@@ -192,14 +203,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (saved != null) syncModelPhotoToCloud()
         return saved != null
     }
-
-    /** 模特底图换背景状态（已停用自动换背景，保留字段避免界面引用报错） */
-    private val _modelBgProcessing = MutableStateFlow(false)
-    val modelBgProcessing: StateFlow<Boolean> = _modelBgProcessing.asStateFlow()
-
-    /** 模特底图换背景失败提示（可空） */
-    private val _modelBgError = MutableStateFlow<String?>(null)
-    val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
 
     /**
      * 设置模特底图（相册 Uri）：保存用户上传的全身照，**保留原背景**（不做自动换纯色背景），
