@@ -31,7 +31,7 @@ class CloudUserData(private val client: CloudClient) {
     private suspend fun uploadJson(name: String, json: JSONObject): Boolean {
         if (client.accessToken.isNullOrBlank()) return false
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
-        val hash = bytes.size.toString(16) + "_" + (bytes.contentHashCode() and 0xFFFFFFFFL).toString(16)
+        val hash = bytes.size.toString(16) + "_" + (bytes.contentHashCode().toLong() and 0xFFFFFFFFL).toString(16)
         // 云存储不支持覆盖同名对象 → 每次用带内容 hash 的新文件名；旧文件清理时按前缀删
         val fileName = "$name.${hash}.json"
         val path = CloudConfig.STORAGE_PATH + "/object/runtime/" + dataKey(fileName)

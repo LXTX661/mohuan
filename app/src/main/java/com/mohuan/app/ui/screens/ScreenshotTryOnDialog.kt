@@ -397,7 +397,6 @@ fun ScreenshotTryOnDialog(
                                                     return@OutlinedButton
                                                 }
                                                 val ws = o.items.filter { it.id > 0 }
-                                                val shotForTry = picked.map { it.name }.ifEmpty { selectedNames }
                                                 val items = ws.map { it.photoPath to com.mohuan.app.ui.screens.describeItemForTryOn(it) }
                                                 if (items.isEmpty()) {
                                                     android.widget.Toast.makeText(ctx, "这套里没有可试穿的衣橱单品", android.widget.Toast.LENGTH_SHORT).show()

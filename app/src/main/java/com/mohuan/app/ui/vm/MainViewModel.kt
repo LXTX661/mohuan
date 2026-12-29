@@ -14,6 +14,7 @@ import com.mohuan.app.ai.ScreenshotItem
 import com.mohuan.app.ai.ScreenshotRecognizer
 import com.mohuan.app.ai.TryOnQuota
 import com.mohuan.app.cloud.CloudSync
+import com.mohuan.app.cloud.CloudUserData
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
 import com.mohuan.app.data.OutfitRecord
