@@ -54,6 +54,8 @@ fun ScreenshotTryOnDialog(
     val tryOnResult by vm.screenshotTryOnResult.collectAsState()
     val tryOnError by vm.screenshotTryOnError.collectAsState()
     val tryOnRemaining by vm.tryOnRemaining.collectAsState()
+    // 试穿后从衣橱挑出的推荐搭配（截图款 + 衣橱单品）
+    val matchedOutfits by vm.screenshotMatchedOutfits.collectAsState()
 
     var picked by remember { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
     var lastWishKey by remember { mutableStateOf("") }
@@ -65,6 +67,7 @@ fun ScreenshotTryOnDialog(
     var wishName by remember { mutableStateOf("") }
     var wishCategory by remember { mutableStateOf("") }
     var previewPath by remember { mutableStateOf<String?>(null) }
+    var showScreenshotPreviewInDialog by remember { mutableStateOf<String?>(null) }
     var showResult by remember { mutableStateOf(false) }
 
     // 保存截图到本地并识别（保存后 vm 内部用路径裁剪单品）
@@ -81,6 +84,9 @@ fun ScreenshotTryOnDialog(
 
     previewPath?.let { p ->
         FullScreenImageViewer(path = p, onDismiss = { previewPath = null })
+    }
+    showScreenshotPreviewInDialog?.let { p ->
+        FullScreenImageViewer(path = p, onDismiss = { showScreenshotPreviewInDialog = null })
     }
 
     Dialog(
@@ -204,40 +210,55 @@ fun ScreenshotTryOnDialog(
                         }
                     }
 
-                    // ===== 3. 配合衣橱衣物 =====
+                    // ===== 3. 配合衣橱衣物：默认自动从衣橱挑最合适的补位（也可手动指定）=====
                     if (items.isNotEmpty() && wardrobe.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("配合衣橱里的衣物一起搭配", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-                            Switch(checked = useWardrobe, onCheckedChange = { useWardrobe = it })
-                        }
-                        if (useWardrobe) {
-                            OutlinedButton(
-                                onClick = { showWardrobePicker = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = AccentSage.copy(alpha = 0.10f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(Modifier.padding(10.dp)) {
                                 Text(
-                                    if (pickedWardrobeIds.isEmpty()) "选择衣橱衣物（可选）" else "已选 ${pickedWardrobeIds.size} 件衣橱衣物",
-                                    fontSize = 13.sp
+                                    "会用衣橱里的衣物自动补位：截图里已有的类别不重复，缺的（下装/外套/鞋子等）按当前天气从衣橱里挑最合适的搭配",
+                                    fontSize = 11.sp,
+                                    color = TextPrimary,
+                                    lineHeight = 16.sp
                                 )
-                            }
-                            if (pickedWardrobeIds.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    wardrobe.filter { it.id in pickedWardrobeIds }.take(4).forEach { w ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .background(WarmCard, RoundedCornerShape(10.dp))
-                                                .clickable { previewPath = w.photoPath }
-                                        ) {
-                                            AsyncImage(
-                                                model = w.photoPath,
-                                                contentDescription = w.category,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("手动指定衣橱衣物（可选，不选=自动挑）", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary, modifier = Modifier.weight(1f))
+                                    Switch(checked = useWardrobe, onCheckedChange = { useWardrobe = it })
+                                }
+                                if (useWardrobe) {
+                                    OutlinedButton(
+                                        onClick = { showWardrobePicker = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            if (pickedWardrobeIds.isEmpty()) "选择衣橱衣物（不选=自动补位）" else "已选 ${pickedWardrobeIds.size} 件衣橱衣物",
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (pickedWardrobeIds.isNotEmpty()) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            wardrobe.filter { it.id in pickedWardrobeIds }.take(4).forEach { w ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .background(WarmCard, RoundedCornerShape(10.dp))
+                                                        .clickable { previewPath = w.photoPath }
+                                                ) {
+                                                    AsyncImage(
+                                                        model = w.photoPath,
+                                                        contentDescription = w.category,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -290,6 +311,83 @@ fun ScreenshotTryOnDialog(
                                 .clickable { previewPath = tryOnResult }
                         )
                         Text("点图可放大查看", fontSize = 11.sp, color = TextSecondary)
+
+                        // 试穿图下方：从衣橱里配出来的几套推荐搭配（截图款 + 衣橱单品）
+                        if (matchedOutfits.isNotEmpty()) {
+                            Text("👗 从你衣橱里挑出的搭配方案（截图款 + 衣橱单品）", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary)
+                            matchedOutfits.forEachIndexed { idx, o ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = WarmCard),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .background(AccentTerracotta.copy(alpha = 0.12f), RoundedCornerShape(6.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("${idx + 1}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                o.name + (if (o.score > 0) " · 协调 ${o.score}" else ""),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            o.items.take(4).forEach { it ->
+                                                val isShot = it.id < 0
+                                                // 截图虚拟单品没有 photoPath → 用截图本身兜底显示
+                                                val img = if (it.photoPath.isNotBlank()) it.photoPath else vm.screenshotPathSnapshot() ?: ""
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .aspectRatio(1f)
+                                                            .background(WarmBeige, RoundedCornerShape(8.dp))
+                                                            .clickable { if (isShot && img.isNotBlank()) showScreenshotPreviewInDialog = img else if (img.isNotBlank()) previewPath = img }
+                                                    ) {
+                                                        AsyncImage(
+                                                            model = img,
+                                                            contentDescription = if (isShot) "截图款" else it.category,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
+                                                    Text(
+                                                        if (isShot) "截图款·${it.subtype.ifBlank { it.category }}" else it.subtype.ifBlank { it.category },
+                                                        fontSize = 9.sp,
+                                                        color = if (isShot) AccentTerracotta else TextSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        it.color,
+                                                        fontSize = 9.sp,
+                                                        color = TextSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (o.reason.isNotBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(o.reason, fontSize = 10.sp, color = TextSecondary, maxLines = 2)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (wardrobe.isNotEmpty()) {
+                            Text("（暂无衣橱搭配推荐：衣橱里缺少可搭配的单品）", fontSize = 11.sp, color = TextSecondary)
+                        }
                         // 试穿后询问：是否加入计划购买清单？（同一张试穿图只问一次，也可再次点按钮）
                         if (lastWishKey != tryOnResult) {
                             lastWishKey = tryOnResult ?: ""

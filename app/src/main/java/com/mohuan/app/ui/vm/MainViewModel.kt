@@ -229,6 +229,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val screenshotTryOnResult: StateFlow<String?> = _screenshotTryOnResult.asStateFlow()
     private val _screenshotTryOnError = MutableStateFlow<String?>(null)
     val screenshotTryOnError: StateFlow<String?> = _screenshotTryOnError.asStateFlow()
+    /** 截图试穿后：系统从衣橱挑出的「和截图单品搭配的几套推荐搭配」 */
+    private val _screenshotMatchedOutfits = MutableStateFlow<List<Outfit>>(emptyList())
+    val screenshotMatchedOutfits: StateFlow<List<Outfit>> = _screenshotMatchedOutfits.asStateFlow()
     private var screenshotPath: String? = null
 
     init {
@@ -959,6 +962,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _screenshotError.value = null
         _screenshotTryOnResult.value = null
         _screenshotTryOnError.value = null
+        _screenshotMatchedOutfits.value = emptyList()
     }
 
     /**
@@ -1004,15 +1008,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _screenshotTryOnGenerating.value = true
         _screenshotTryOnError.value = null
         _screenshotTryOnResult.value = null
+        _screenshotMatchedOutfits.value = emptyList()
 
         // 组装参考图：截图本身（作为截图中衣物的参考）+ 截图单品裁剪图 + 衣橱配合单品
         viewModelScope.launch {
             try {
                 val saveDir = java.io.File(ctx.filesDir, "screenshot_tryon")
+                // 自动从衣橱里挑最合适的单品补位（截图里已经有的类别不再重复补）
+                val autoMatch = autoMatchWardrobeForScreenshot(
+                    selectedItems = selectedItems,
+                    manualWardrobe = wardrobeItems
+                )
+                val effectiveWardrobe = autoMatch.outfits.firstOrNull()?.items ?: emptyList()
+                // 优先用「最合适的一套」的单品；若手动选了衣橱衣物，则以手动为准
+                val finalWardrobeItems = if (wardrobeItems.isNotEmpty()) wardrobeItems else effectiveWardrobe
                 val wardrobePaths = mutableListOf<String>()
                 val wardrobeDescs = mutableListOf<String>()
                 // 衣橱里配合的衣物
-                for (w in wardrobeItems) {
+                for (w in finalWardrobeItems) {
                     wardrobePaths.add(w.photoPath)
                     wardrobeDescs.add(describeWardrobeItemForTryOn(w))
                 }
@@ -1058,6 +1071,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
                     _screenshotTryOnResult.value = result
+                    // 试穿成功后：给「截图里的衣物 + 衣橱里搭配好的单品」生成几套推荐搭配展示
+                    _screenshotMatchedOutfits.value = autoMatch.outfits
                 } else {
                     _screenshotTryOnError.value = tryOnGen.lastError ?: "试穿生成失败，请稍后重试"
                 }
@@ -1067,6 +1082,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _screenshotTryOnGenerating.value = false
             }
         }
+    }
+
+    /**
+     * 截图试穿的「衣橱自动补位」：
+     * 截图里已有的类别（如上装/鞋子）不再重复补，缺失的类别（下装/外套/鞋子等）从衣橱里按当前天气挑最合适的；
+     * 同时返回围绕「截图衣物 + 衣橱搭配」的几套推荐搭配（使用 outfitEngine 的规则打分）。
+     *
+     * 返回：补位单品（最合适的一套）+ 推荐搭配列表（含截图虚拟单品 + 衣橱单品的组合）。
+     */
+    private suspend fun autoMatchWardrobeForScreenshot(
+        selectedItems: List<ScreenshotItem>,
+        manualWardrobe: List<ClothingItem>
+    ): ScreenshotAutoMatch {
+        val w = _weather.value ?: WeatherInfo(
+            cityName = "未知", weatherDesc = "—",
+            temperature = 18.0, feelsLike = 18.0,
+            tempMin = 15.0, tempMax = 22.0, humidity = 50,
+            precipProbability = 0, weatherCode = 0
+        )
+        val wardrobe = _wardrobe.value.filter { !it.excluded }
+        if (wardrobe.isEmpty()) return ScreenshotAutoMatch(emptyList(), emptyList())
+
+        // 截图里已包含的类别（避免重复补：截图有上装就不再补上装）
+        val shotCats = selectedItems.map { it.category }.toSet()
+
+        // 把截图单品转成「虚拟 ClothingItem」，方便塞进 Outfit 展示（id 用负数避免与真实 id 冲突）
+        val shotItems = selectedItems.mapIndexed { i, s ->
+            ClothingItem(
+                id = -(1000L + i),
+                photoPath = "",   // 由 UI 用截图路径/裁剪图兜底显示
+                category = s.category.ifBlank { "上装" },
+                season = "四季通用",
+                subtype = s.subtype,
+                color = s.color,
+                thickness = "适中",
+                styleTags = "",
+                note = "来自截图",
+                aiRecognized = false
+            )
+        }
+        fun isShot(it: ClothingItem) = it.id < 0
+
+        // 围绕截图衣物做「补位」：先把截图单品当锚点，用规则引擎配上衣橱里缺的类别
+        val outfits = mutableListOf<Outfit>()
+        val anchors = shotItems.filter { it.category != "配饰" }
+        // 1) 若截图里有上装：用 recommendForItem(上装锚点) 补下装+鞋+外套
+        for (anchor in anchors) {
+            val match = when (anchor.category) {
+                "上装", "外套" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+                "下装" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+                "鞋子" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+                "连衣裙" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+                else -> emptyList()
+            }
+            // 只保留「真的补到了衣橱单品」的搭配
+            val withWardrobe = match.filter { o -> o.items.any { !isShot(it) } }
+            outfits.addAll(withWardrobe)
+        }
+        // 2) 截图只有配饰 / 没补到时：按当前天气全衣橱推荐，取前 3 套
+        if (outfits.isEmpty()) {
+            outfits.addAll(outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits.take(3))
+        }
+        // 3) 去重、排序、最多 3 套；每套把「截图单品」补进 items（放在前面），便于界面展示
+        val finalOutfits = outfits
+            .map { o -> mergeShotItemsIntoOutfit(o, shotItems) }
+            .distinctBy { o -> o.items.map { it.id }.sorted() }
+            .sortedByDescending { it.score }
+            .take(3)
+
+        // 补位单品：取最优搭配里的衣橱单品（去掉截图虚拟单品）
+        val best = finalOutfits.firstOrNull()
+        val autoWardrobe = best?.items?.filter { !isShot(it) }?.take(4) ?: emptyList()
+        return ScreenshotAutoMatch(finalOutfits, autoWardrobe)
+    }
+
+    /** 把截图虚拟单品（id<0）合进搭配的 items 里，形成「截图款 + 衣橱款」的完整一套展示 */
+    private fun mergeShotItemsIntoOutfit(o: Outfit, shotItems: List<ClothingItem>): Outfit {
+        // 同类别时保留截图款（展示优先看截图的衣服）
+        val shotCats = shotItems.map { it.category }.toSet()
+        val wardrobeOnly = o.items.filter { it.category !in shotCats || it.id < 0 }
+        val merged = (shotItems + wardrobeOnly).distinctBy { it.id }
+        return o.copy(
+            items = merged,
+            name = if (shotItems.isNotEmpty()) "截图款搭配" else o.name,
+            reason = "用衣橱单品的配色/厚薄围绕截图款搭配"
+        )
     }
 
     /** 把截图里的某个单品（坐标 0~1000）裁剪成独立图片，存到 filesDir/crops，失败返回 null */
@@ -1888,6 +1989,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 data class ImageGenResult(
     val images: List<String>,
     val error: String? = null
+)
+
+/** 截图试穿：衣橱自动补位结果 */
+data class ScreenshotAutoMatch(
+    /** 搭配推荐（含截图虚拟单品 + 衣橱单品），最多 3 套 */
+    val outfits: List<Outfit> = emptyList(),
+    /** 最合适的一套里的衣橱单品（补位用） */
+    val topWardrobe: List<ClothingItem> = emptyList()
 )
 
 /** 出行规划的查询参数（用于「换一批」重算） */
