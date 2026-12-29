@@ -181,12 +181,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
 
     // ===== 穿着记录（闲置率统计） =====
-    private lateinit var recordRepo: OutfitRecordRepository
+    // 注意：必须在 init 块之前声明并在声明处直接用 application 初始化。
+    // init 会调用 observeRecordsAndWish() 访问它们；若用 lateinit 在 init 里赋值，
+    // 会因 Kotlin 初始化顺序（用户 init 块先执行）抛 UninitializedPropertyAccessException → 启动闪退（v2.31.0 同款事故）。
+    private val recordRepo = OutfitRecordRepository((application as MohuanApp).database.outfitRecordDao())
     private val _wearRecords = MutableStateFlow<List<OutfitRecord>>(emptyList())
     val wearRecords: StateFlow<List<OutfitRecord>> = _wearRecords.asStateFlow()
 
     // ===== 计划购买清单 =====
-    private lateinit var wishRepo: WishRepository
+    private val wishRepo = WishRepository((application as MohuanApp).database.wishDao())
     private val _wishList = MutableStateFlow<List<WishItem>>(emptyList())
     val wishList: StateFlow<List<WishItem>> = _wishList.asStateFlow()
 
@@ -220,8 +223,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
-        recordRepo = OutfitRecordRepository(app.database.outfitRecordDao())
-        wishRepo = WishRepository(app.database.wishDao())
         cloud.restoreSession()
         _isLoggedIn.value = cloud.isLoggedIn
         observeWardrobe()
