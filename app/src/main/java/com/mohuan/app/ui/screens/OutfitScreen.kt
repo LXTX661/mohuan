@@ -65,6 +65,14 @@ fun OutfitScreen(
     // 主界面场景搜索输入框的本地文本
     var scenarioInput by remember { mutableStateOf("") }
     var showScreenshotDialog by remember { mutableStateOf(false) }
+    // 今天已经「今天穿这套」过的搭配衣物集合（用于置顶排序 + 卡片按钮状态）
+    val wearRecordsTop by vm.wearRecords.collectAsState()
+    val todayStrTop = remember {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    }
+    val wornTodayKeys = remember(wearRecordsTop, todayStrTop) {
+        wearRecordsTop.filter { it.date == todayStrTop }.map { it.idList().toSet() }.toSet()
+    }
 
     if (showCityDialog) {
         CityInputDialog(
@@ -89,7 +97,11 @@ fun OutfitScreen(
                 showAnchorPicker = false
                 vm.recommendForItem(item)
             },
-            onDismiss = { showAnchorPicker = false }
+            onDismiss = { showAnchorPicker = false },
+            onOpenScreenshot = {
+                showAnchorPicker = false
+                showScreenshotDialog = true
+            }
         )
     }
 
@@ -170,7 +182,12 @@ fun OutfitScreen(
                     }
                 }
             }
-            items(scenarioRecommendation!!.outfits) { outfit ->
+            val scenarioOrdered = remember(scenarioRecommendation!!.outfits, wornTodayKeys) {
+                scenarioRecommendation!!.outfits.sortedByDescending { o ->
+                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
+                }
+            }
+            items(scenarioOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
             scenarioRecommendation!!.tips.forEach { tip ->
@@ -181,8 +198,7 @@ fun OutfitScreen(
         item {
             AnchorPickCard(
                 enabled = wardrobe.isNotEmpty(),
-                onClick = { showAnchorPicker = true },
-                onScreenshotClick = { showScreenshotDialog = true }
+                onClick = { showAnchorPicker = true }
             )
         }
 
@@ -219,7 +235,12 @@ fun OutfitScreen(
                     onClick = { vm.refreshOutfits() }
                 )
             }
-            items(anchorRecommendation!!.outfits) { outfit ->
+            val anchorOrdered = remember(anchorRecommendation!!.outfits, wornTodayKeys) {
+                anchorRecommendation!!.outfits.sortedByDescending { o ->
+                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
+                }
+            }
+            items(anchorOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
             anchorRecommendation!!.tips.forEach { tip ->
@@ -253,7 +274,13 @@ fun OutfitScreen(
                     }
                 }
             }
-            items(recommendation!!.outfits) { outfit ->
+            // 今天点过「今天穿这套」的搭配：自动排到最前面
+            val outfitsOrdered = remember(recommendation!!.outfits, wornTodayKeys) {
+                recommendation!!.outfits.sortedByDescending { o ->
+                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
+                }
+            }
+            items(outfitsOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
             recommendation!!.tips.forEach { tip ->
@@ -552,84 +579,40 @@ private fun SeasonSelector(current: Season, isToday: Boolean, onSelect: (Season)
 
 
 @Composable
-private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit, onScreenshotClick: () -> Unit = {}) {
-    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = WarmCard),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // 选一件衣服来搭配
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(enabled = enabled, onClick = onClick),
-                colors = CardDefaults.cardColors(containerColor = WarmCard),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(AccentSage.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentSage, modifier = Modifier.size(19.dp))
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("选一件衣服来搭配", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary, maxLines = 1)
-                        Text(
-                            if (enabled) "选衣服，帮你配齐一身" else "先添加衣物",
-                            fontSize = 11.sp,
-                            color = TextSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        // 截图试同款入口
-        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onScreenshotClick() },
-            colors = CardDefaults.cardColors(containerColor = WarmCard),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .size(40.dp)
+                    .background(AccentSage.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(AccentTerracotta.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Screenshot, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(19.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("截图试同款", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
-                    Text(
-                        "上传手机截图，把图上的衣服穿到自己身上，还能配衣橱里的衣服",
-                        fontSize = 11.sp,
-                        color = TextSecondary,
-                        maxLines = 1
-                    )
-                }
-                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Checkroom, contentDescription = null, tint = AccentSage, modifier = Modifier.size(22.dp))
             }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("选一件衣服来搭配", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    if (enabled) "从衣橱选一件，或「截图试同款」上传手机截图" else "先添加衣物后才能使用",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -641,8 +624,11 @@ private fun AnchorPickCard(enabled: Boolean, onClick: () -> Unit, onScreenshotCl
 private fun AnchorPickerDialog(
     wardrobe: List<ClothingItem>,
     onSelect: (ClothingItem) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenScreenshot: () -> Unit = {}
 ) {
+    // 顶部 Tab：0 = 从衣橱选衣服，1 = 截图试同款
+    var tab by remember { mutableStateOf(0) }
     // 当前筛选季节，null = 全部
     var filterSeason by remember { mutableStateOf<Season?>(null) }
     // 搜索词：按 颜色 / 风格 / 细分 / 类别 过滤
@@ -700,9 +686,58 @@ private fun AnchorPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选一件衣服来搭配") },
+        title = {
+            Column {
+                Text(if (tab == 0) "选一件衣服来搭配" else "截图试同款")
+                Spacer(Modifier.height(8.dp))
+                // 两个 Tab：从衣橱选 / 截图试同款
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(WarmBeige, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("👗 从衣橱选", "📷 截图试同款").forEachIndexed { idx, label ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(
+                                    if (tab == idx) AccentTerracotta else Color.Transparent,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { tab = idx }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (tab == idx) Color.White else TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        },
         text = {
-            if (wardrobe.isEmpty()) {
+            if (tab == 1) {
+                // 截图试同款：说明 + 入口按钮（点开专门的截图试同款弹窗）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("上传手机截图（商品页 / 穿搭图），AI 识别图上的衣物，把同款穿到你自己身上，还能配衣橱里的衣服。", fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp)
+                    Button(
+                        onClick = onOpenScreenshot,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Screenshot, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("上传截图，开始试同款", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (wardrobe.isEmpty()) {
                 Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
             } else {
                 Column {
@@ -954,6 +989,7 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
             }
 
             // ===== 今天穿这套（记录穿着 → 统计闲置率）=====
+            // 放在搭配图片下方右侧，小尺寸避免误触；可点击记录，也可再次点击取消
             val wearRecords by vm.wearRecords.collectAsState()
             val todayStr = remember {
                 java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
@@ -961,40 +997,55 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
             val wornToday = remember(wearRecords, todayStr) {
                 wearRecords.any { it.date == todayStr && outfit.items.isNotEmpty() && it.idList().size == outfit.items.size && outfit.items.all { o -> o.id in it.idList() } }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.End
             ) {
-                OutlinedButton(
-                    onClick = {
-                        val ids = outfit.items.map { it.id }
-                        vm.recordWear(ids, outfit.name) { ok ->
-                            if (ok) {
-                                android.widget.Toast.makeText(ctx, "已记录：今天穿这套 👌", android.widget.Toast.LENGTH_SHORT).show()
+                // 小按钮（右对齐）：点击记录 / 再点取消
+                Box(
+                    modifier = Modifier
+                        .background(
+                            if (wornToday) AccentSage.copy(alpha = 0.14f) else AccentTerracotta.copy(alpha = 0.10f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable(enabled = outfit.items.isNotEmpty()) {
+                            val ids = outfit.items.map { it.id }
+                            if (wornToday) {
+                                vm.removeWearToday(ids) { ok ->
+                                    android.widget.Toast.makeText(
+                                        ctx,
+                                        if (ok) "已取消今日穿着记录" else "取消失败，请重试",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             } else {
-                                android.widget.Toast.makeText(ctx, "记录失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                                vm.recordWear(ids, outfit.name) { ok ->
+                                    if (ok) {
+                                        android.widget.Toast.makeText(ctx, "已记录：今天穿这套 👌", android.widget.Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        android.widget.Toast.makeText(ctx, "记录失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         }
-                    },
-                    enabled = !wornToday && outfit.items.isNotEmpty(),
-                    modifier = Modifier.weight(1f).height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Icon(
-                        if (wornToday) Icons.Filled.CheckCircle else Icons.Filled.EventAvailable,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = if (wornToday) AccentSage else AccentTerracotta
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (wornToday) "今天已穿 ✓" else "今天穿这套",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (wornToday) AccentSage else AccentTerracotta
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (wornToday) Icons.Filled.CheckCircle else Icons.Filled.EventAvailable,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = if (wornToday) AccentSage else AccentTerracotta
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            if (wornToday) "今天已穿 ✓ 点此取消" else "今天穿这套",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (wornToday) AccentSage else AccentTerracotta
+                        )
+                    }
                 }
             }
 

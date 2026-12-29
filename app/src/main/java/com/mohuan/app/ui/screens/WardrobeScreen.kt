@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.mohuan.app.data.CategoryUtil
 import com.mohuan.app.data.ClothingCategory
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.Season
@@ -167,7 +168,8 @@ fun WardrobeScreen(
         }
 
         val filtered = wardrobe.filter { item ->
-            val catOk = selectedCategory == null || item.category == selectedCategory
+            // 用「实际类别」（按 subtype 兜底：历史数据里鞋子可能被错归到上装/配饰）
+            val catOk = selectedCategory == null || CategoryUtil.effectiveCategory(item) == selectedCategory
             // 仅当选中了具体分类时才按季节筛选（「全部」不筛季节，避免混淆）
             val seasonOk = selectedCategory == null || selectedSeason == null ||
                 Season.matches(item.season, selectedSeason!!)
@@ -213,7 +215,7 @@ fun WardrobeScreen(
                     }
 
                     ClothingCategory.entries.forEach { cat ->
-                        val count = wardrobe.count { it.category == cat.label }
+                        val count = wardrobe.count { CategoryUtil.effectiveCategory(it) == cat.label }
                         CategorySideItem(
                             label = cat.label,
                             count = count,

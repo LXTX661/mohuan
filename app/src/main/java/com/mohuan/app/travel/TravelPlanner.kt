@@ -61,7 +61,9 @@ data class PackCategory(
 
 data class PackedItem(
     val item: ClothingItem,
-    val reason: String = ""
+    val reason: String = "",
+    /** 是否由用户手动指定必带（「我想带的衣服」） */
+    val userPicked: Boolean = false
 )
 
 enum class TripPref(val label: String) {
@@ -115,7 +117,11 @@ class TravelPlanner {
         wardrobe: List<ClothingItem>,
         daysWeather: List<TravelDay>,
         pref: TripPref = TripPref.GENERAL,
-        shuffle: Boolean = false
+        shuffle: Boolean = false,
+        /** 用户指定「我想带」的衣服 id（必带；其余按携带总量补足） */
+        selectedItemIds: List<Long> = emptyList(),
+        /** 「回避」的衣物 id：本次规划不使用（也不参与自动补件） */
+        avoidedIds: List<Long> = emptyList()
     ): TravelPlan {
         val tips = mutableListOf<String>()
         val days = (daysWeather.size).coerceAtLeast(1)
@@ -143,8 +149,11 @@ class TravelPlanner {
             tips.add("⚠️ 暂时取不到目的地这段时间的天气预报，先按默认 18~26℃ 规划，出发前请再看一次天气。")
         }
 
-        // 2. 过滤掉「暂不推荐」的衣物
-        val eligible = wardrobe.filter { !it.excluded }
+        // 2. 过滤掉「暂不推荐」与「回避」的衣物
+        val avoidSet = avoidedIds.toSet()
+        val eligible = wardrobe.filter { !it.excluded && it.id !in avoidSet }
+        // 用户手动指定「我想带」的衣物（优先占用携带名额）
+        val mustBring = wardrobe.filter { it.id in selectedItemIds.toSet() && it.id !in avoidSet && !it.excluded }
         if (eligible.isEmpty()) {
             tips.add("衣橱还是空的，先在「衣橱」里添加衣物再规划出行。")
             return TravelPlan(
@@ -209,17 +218,27 @@ class TravelPlanner {
         }
 
         val rnd = Random(System.currentTimeMillis())
+        /**
+         * 从候选里挑 count 件。用户手动指定的必带件（mustBring）直接占名额，
+         * 剩余名额按 fitScore 自动补足；shuffle 时在分数相近的前 60% 里打乱。
+         */
         fun pick(cands: List<ClothingItem>, count: Int): List<ClothingItem> {
-            if (cands.isEmpty()) return emptyList()
-            val scored = cands.sortedByDescending { fitScore(it) }
+            if (count <= 0) return emptyList()
+            val candIds = cands.map { it.id }.toSet()
+            val musts = mustBring.filter { it.id in candIds }
+            val result = mutableListOf<ClothingItem>()
+            result.addAll(musts.take(count))
+            if (cands.isEmpty()) return result
+            val remaining = count - result.size
+            if (remaining <= 0) return result
+            val scored = cands.filter { it.id !in result.map { c -> c.id } }.sortedByDescending { fitScore(it) }
             val pool = if (shuffle) {
                 // 换一批：在分数相近的前 60% 里随机打乱
-                val head = scored.take(maxOf(count + 1, (scored.size * 0.6).toInt().coerceAtLeast(count)))
+                val head = scored.take(maxOf(remaining + 1, (scored.size * 0.6).toInt().coerceAtLeast(remaining)))
                 head.shuffled(rnd)
             } else scored
-            // 简单去重：同类色系只取一个（尽量不同颜色，方便搭配）
-            val result = mutableListOf<ClothingItem>()
-            val usedColors = mutableSetOf<String>()
+            // 简单去重：同类色系只取一个（尽量不同颜色，方便搭配）；用户必带色不参与去重
+            val usedColors = result.map { it.color }.toMutableSet()
             for (c in pool) {
                 if (result.size >= count) break
                 if (c.color !in usedColors || result.isEmpty() || usedColors.size >= 2) {
@@ -231,7 +250,7 @@ class TravelPlanner {
                 if (result.size >= count) break
                 if (c.id !in result.map { it.id }) result.add(c)
             }
-            return result.take(count).shuffled(rnd)
+            return result.take(count)
         }
 
         val pickTops = pick(tops, topNeed)
@@ -244,42 +263,54 @@ class TravelPlanner {
         )
         val pickVest = pick(vests, if (minTemp < 10 && hasWeather) 1 else 0)
         val pickDress = pick(dresses, if (maxTemp >= 20 && hasWeather) 1 else 0)
+        // 用户指定要带、但不在任何品类名额内的（如类别异常）也强制带上，保证「我想带」不被丢掉
+        val pickedAllIds = (pickTops + pickBottoms + pickShoes + pickOuter + pickVest + pickDress).map { it.id }.toSet()
+        val leftoverMusts = mustBring.filter { it.id !in pickedAllIds }
+        val mustIds = mustBring.map { it.id }.toSet()
 
         // 5. 组装携带清单（带件数说明）
         val packing = mutableListOf<PackCategory>()
+        fun toPacked(item: ClothingItem): PackedItem =
+            PackedItem(item, reason = if (item.id in mustIds) "你指定要带的" else packReason(item, 1, n), userPicked = item.id in mustIds)
 
         if (pickTops.isNotEmpty()) {
             packing.add(
                 PackCategory(
                     category = "上装",
                     requiredCount = pickTops.size,
-                    items = pickTops.map { PackedItem(it, packReason(it, pickTops.size, n)) },
+                    items = pickTops.map { toPacked(it) },
                     note = "每天换一件，需换洗时多带 1 件"
                 )
             )
         }
         if (pickDress.isNotEmpty()) {
-            packing.add(PackCategory("连衣裙", pickDress.size, pickDress.map { PackedItem(it) }, "穿着拍照，不占地方"))
+            packing.add(PackCategory("连衣裙", pickDress.size, pickDress.map { toPacked(it) }, "穿着拍照，不占地方"))
         }
         if (pickVest.isNotEmpty()) {
-            packing.add(PackCategory("马甲/中间层", pickVest.size, pickVest.map { PackedItem(it) }, "早晚温差大时叠穿"))
+            packing.add(PackCategory("马甲/中间层", pickVest.size, pickVest.map { toPacked(it) }, "早晚温差大时叠穿"))
         }
         if (pickOuter.isNotEmpty()) {
-            packing.add(PackCategory("外套", pickOuter.size, pickOuter.map { PackedItem(it) }, "早晚/室内外温差、车上冷气时穿"))
+            packing.add(PackCategory("外套", pickOuter.size, pickOuter.map { toPacked(it) }, "早晚/室内外温差、车上冷气时穿"))
         }
         if (pickBottoms.isNotEmpty()) {
-            packing.add(PackCategory("下装", pickBottoms.size, pickBottoms.map { PackedItem(it) }, "下装尽量少带，1~2 条足够"))
+            packing.add(PackCategory("下装", pickBottoms.size, pickBottoms.map { toPacked(it) }, "下装尽量少带，1~2 条足够"))
         }
         if (pickShoes.isNotEmpty()) {
-            packing.add(PackCategory("鞋子", pickShoes.size, pickShoes.map { PackedItem(it) }, if (hasRain) "雨天选防水鞋" else "一双舒适好走的鞋"))
+            packing.add(PackCategory("鞋子", pickShoes.size, pickShoes.map { toPacked(it) }, if (hasRain) "雨天选防水鞋" else "一双舒适好走的鞋"))
         }
-        // 配饰：雨天伞/帽，冷天围巾手套
-        val accPicked = accessories.filter { accFit(it, hasRain, hasHeat, minTemp) }.take(2)
+        // 配饰：雨天伞/帽，冷天围巾手套（也是必带件优先）
+        val accAuto = accessories.filter { accFit(it, hasRain, hasHeat, minTemp) && it.id !in mustIds }.take(2)
+        val accPicked = (accessories.filter { it.id in mustIds } + accAuto).distinctBy { it.id }
         if (accPicked.isNotEmpty()) {
-            packing.add(PackCategory("配饰", accPicked.size, accPicked.map { PackedItem(it) }))
+            packing.add(PackCategory("配饰", accPicked.size, accPicked.map { toPacked(it) }))
+        }
+        // 品类异常但用户指定要带的：兜底单独列一组「其他」
+        if (leftoverMusts.isNotEmpty()) {
+            packing.add(PackCategory("其他", leftoverMusts.size, leftoverMusts.map { toPacked(it) }, "你指定要带的"))
         }
 
-        // 6. 生成推荐搭配（用「行程平均天气」为条件跑本地推荐引擎，然后按携带单品优先过滤）
+        // 6. 生成推荐搭配（用「行程平均天气」为条件跑本地推荐引擎）
+        //    只要有用户指定的必带件，就补一套「围绕所选衣服」的搭配（不要求所有推荐都围绕它）
         val planWeather = WeatherInfo(
             cityName = city,
             temperature = mid,
@@ -292,7 +323,8 @@ class TravelPlanner {
             precipProbability = if (hasRain) 70 else 10
         )
         val allRecommended = engine.recommendToday(eligible, planWeather, shuffle = shuffle).outfits
-        val packedIds = (pickTops + pickBottoms + pickShoes + pickOuter + pickVest + pickDress).map { it.id }.toSet()
+        val packedIds = (pickTops + pickBottoms + pickShoes + pickOuter + pickVest + pickDress + accPicked)
+            .map { it.id }.toSet()
         // 优先用「这次携带的单品」拼出的搭配
         var outfits = allRecommended
             .map { o -> o to (o.items.count { it.id in packedIds }) }
@@ -301,6 +333,21 @@ class TravelPlanner {
             .map { it.first }
             .take(maxOf(outfitNeed + 1, 3))
         if (outfits.isEmpty()) outfits = allRecommended.take(3)
+
+        // 用户指定「想带」的衣服：围绕其中每件（最多取前 4 件）补一套搭配，放在结果前面
+        if (mustBring.isNotEmpty()) {
+            val anchorOutfits = mutableListOf<Outfit>()
+            mustBring.take(4).forEach { anchor ->
+                val r = engine.recommendForItem(anchor, eligible, planWeather, shuffle = shuffle)
+                val best = r.outfits.firstOrNull()
+                if (best != null) anchorOutfits.add(best)
+            }
+            // 去重：与已有搭配重复的跳过
+            val existingKeys = outfits.map { o -> o.items.map { it.id }.sorted() }.toSet()
+            val fresh = anchorOutfits.filter { o -> o.items.map { it.id }.sorted() !in existingKeys }
+            outfits = (fresh + outfits).distinctBy { o -> o.items.map { it.id }.sorted() }
+            tips.add("✨ 已围绕你指定要带的 ${mustBring.size} 件衣物优先搭配，并补足其余携带单品。")
+        }
 
         // 7. 特别推荐：衣橱没有但目的地天气需要的物品
         val special = mutableListOf<TravelExtra>()

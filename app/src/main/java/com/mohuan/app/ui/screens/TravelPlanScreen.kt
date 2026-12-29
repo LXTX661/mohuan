@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,14 +35,23 @@ import kotlinx.coroutines.launch
 /**
  * 出行规划页：输入目的地城市 + 出行时间段 → 按目的地天气推荐「带多少衣服 + 怎么搭配 + 特别推荐」。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
     val plan by vm.travelPlan.collectAsState()
     val loading by vm.travelLoading.collectAsState()
     val error by vm.travelError.collectAsState()
+    val wardrobe by vm.wardrobe.collectAsState()
+    val savedPlans by vm.savedTravelPlans.collectAsState()
+    val activePlan by vm.activeTravelPlan.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     var city by remember { mutableStateOf("") }
+    // 「我想带的衣服」：在生成前选择（必带，其余由系统补足）
+    var showWardrobePicker by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // 回避的衣物 id（本次规划内有效）
+    var avoidedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     // 默认：今天出发，2 天后返程
     val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
     val today = remember { sdf.format(java.util.Date()) }
@@ -59,7 +69,8 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     fun submit() {
         if (city.isBlank()) return
-        vm.planTravel(city.trim(), startDate, endDate, pref)
+        avoidedIds = emptySet()
+        vm.planTravel(city.trim(), startDate, endDate, pref, shuffle = false, selectedItemIds = selectedIds.toList())
     }
 
     Scaffold(
@@ -101,12 +112,16 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
                             onValueChange = { v ->
                                 city = v
                                 searchJob?.cancel()
-                                if (v.isBlank()) { suggestions = emptyList(); searching = false; return@OutlinedTextField }
-                                searching = true
-                                searchJob = scope.launch {
-                                    delay(300)
-                                    suggestions = runCatching { weatherService.searchCity(v.trim()) }.getOrDefault(emptyList())
+                                if (v.isBlank()) {
+                                    suggestions = emptyList()
                                     searching = false
+                                } else {
+                                    searching = true
+                                    searchJob = scope.launch {
+                                        delay(300)
+                                        suggestions = runCatching { weatherService.searchCity(v.trim()) }.getOrDefault(emptyList())
+                                        searching = false
+                                    }
                                 }
                             },
                             placeholder = { Text("目的地城市，如 三亚、哈尔滨", fontSize = 13.sp) },
@@ -183,6 +198,42 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
                         }
 
                         Spacer(Modifier.height(12.dp))
+                        // 我想带的衣服：可选（不影响其他搭配，只是必带 + 围绕它搭配）
+                        OutlinedButton(
+                            onClick = { showWardrobePicker = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.Backpack, contentDescription = null, modifier = Modifier.size(16.dp), tint = AccentSage)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (selectedIds.isEmpty()) "我想带的衣服（可选）— 点这里从衣橱选"
+                                else "我想带的衣服：已选 ${selectedIds.size} 件（点击修改）",
+                                fontSize = 12.sp,
+                                color = AccentSage
+                            )
+                        }
+                        if (selectedIds.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                wardrobe.filter { it.id in selectedIds }.take(6).forEach { w ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .background(WarmBeige, RoundedCornerShape(10.dp))
+                                    ) {
+                                        AsyncImage(
+                                            model = w.photoPath,
+                                            contentDescription = w.category,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = { submit() },
                             enabled = city.isNotBlank() && !loading && startDate <= endDate,
@@ -215,6 +266,89 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
                 // 天气概览
                 item { TravelWeatherCard(p) }
 
+                // 保存计划（保存后在计划日期内、定位到计划城市时，主页只推荐计划携带的衣物）
+                item {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                vm.saveTravelPlan(p.copy(city = p.city))
+                                android.widget.Toast.makeText(ctx, "已保存出行计划：到达 ${p.city} 后主页只推荐计划衣物", android.widget.Toast.LENGTH_LONG).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentSage),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("保存并使用该计划", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.refreshTravelPlan() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("换一批", fontSize = 12.sp)
+                        }
+                    }
+                }
+                // 已保存计划（可删除；删除后不再生效）
+                if (savedPlans.isNotEmpty()) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = WarmCard),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.BookmarkAdded, contentDescription = null, tint = AccentSage, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("已保存的出行计划（${savedPlans.size}）", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                savedPlans.forEach { sp ->
+                                    val isActive = activePlan?.id == sp.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "✈️ ${sp.city} · ${sp.startDate} ~ ${sp.endDate}" + if (isActive) " · 生效中" else "",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isActive) AccentSage else TextPrimary
+                                            )
+                                            Text(
+                                                "携带 ${sp.planItemIds.size - sp.avoidedIds.size} 件" + if (sp.avoidedIds.isNotEmpty()) "（回避 ${sp.avoidedIds.size} 件）" else "",
+                                                fontSize = 10.sp, color = TextSecondary
+                                            )
+                                        }
+                                        TextButton(onClick = {
+                                            vm.deleteSavedTravelPlan(sp.id)
+                                            android.widget.Toast.makeText(ctx, "已删除该出行计划，主页恢复全衣橱推荐", android.widget.Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Text("删除", fontSize = 12.sp, color = DangerRed)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "说明：计划日期内、App 定位到计划城市时，主页「穿搭推荐」只推荐计划携带的衣物；删除计划后立即恢复全衣橱推荐。",
+                                    fontSize = 10.sp, color = TextSecondary, lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 特别推荐（先显示，醒目）
                 if (p.specialItems.isNotEmpty()) {
                     item {
@@ -225,20 +359,21 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                 }
 
-                // 携带清单
+                // 携带清单（每件可点「回避」→ 换一件同类）
                 if (p.packingList.isNotEmpty()) {
                     item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("🧳 携带清单", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { vm.refreshTravelPlan() }) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(2.dp))
-                                Text("换一批", fontSize = 12.sp)
-                            }
-                        }
+                        Text("🧳 携带清单", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
                     }
                     items(p.packingList) { pc ->
-                        PackCategoryCard(pc)
+                        PackCategoryCard(
+                            pc = pc,
+                            avoidedIds = avoidedIds,
+                            onAvoid = { id ->
+                                avoidedIds = avoidedIds + id
+                                vm.avoidTravelItem(id)
+                                android.widget.Toast.makeText(ctx, "已回避该衣物，正在自动换一件同类…", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
 
@@ -273,6 +408,85 @@ fun TravelPlanScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
         }
     }
+
+    // 选「我想带的衣服」的弹窗（多选）
+    if (showWardrobePicker) {
+        TravelWardrobePickerDialog(
+            wardrobe = wardrobe,
+            selectedIds = selectedIds,
+            onConfirm = { ids ->
+                selectedIds = ids
+                showWardrobePicker = false
+            },
+            onDismiss = { showWardrobePicker = false }
+        )
+    }
+}
+
+/** 出行规划：多选「我想带的衣服」的弹窗 */
+@Composable
+private fun TravelWardrobePickerDialog(
+    wardrobe: List<com.mohuan.app.data.ClothingItem>,
+    selectedIds: Set<Long>,
+    onConfirm: (Set<Long>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selected by remember { mutableStateOf(selectedIds) }
+    var query by remember { mutableStateOf("") }
+    val filtered = wardrobe.filter { w ->
+        val kw = query.trim()
+        kw.isBlank() || "${w.category} ${w.subtype} ${w.color} ${w.styleTags} ${w.note}".contains(kw, ignoreCase = true)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("我想带的衣服（可多选）") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜类型/颜色，如 毛衣、牛仔裤", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(filtered, key = { it.id }) { w ->
+                        val checked = w.id in selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = if (checked) selected - w.id else selected + w.id }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = {
+                                selected = if (checked) selected - w.id else selected + w.id
+                            })
+                            AsyncImage(
+                                model = w.photoPath,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(WarmBeige, RoundedCornerShape(8.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    "${w.category} · ${w.subtype.ifBlank { "" }} · ${w.color}",
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextPrimary
+                                )
+                                Text(w.season, fontSize = 10.sp, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(selected) }) { Text("确定（${selected.size} 件）", fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -398,7 +612,11 @@ private fun TravelExtraCard(extra: TravelExtra) {
 }
 
 @Composable
-private fun PackCategoryCard(pc: PackCategory) {
+private fun PackCategoryCard(
+    pc: PackCategory,
+    avoidedIds: Set<Long> = emptySet(),
+    onAvoid: (Long) -> Unit = {}
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = WarmCard),
@@ -415,8 +633,31 @@ private fun PackCategoryCard(pc: PackCategory) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pc.items.take(5).forEach { pi ->
-                    // 点开可看穿搭界面选衣，这里只展示
-                    ClothingThumb(pi.item, Modifier.weight(1f))
+                    val avoided = pi.item.id in avoidedIds
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        ClothingThumb(pi.item)
+                        // 「回避」按钮：小尺寸，点了之后系统自动换成同类的另一件
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .background(
+                                    if (avoided) AccentOrange.copy(alpha = 0.15f) else WarmBeige,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable(enabled = !avoided) { onAvoid(pi.item.id) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                if (avoided) "已回避" else "回避",
+                                fontSize = 9.sp,
+                                color = if (avoided) AccentOrange else TextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
             if (pc.items.size > 5) {

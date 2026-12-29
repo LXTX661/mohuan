@@ -25,6 +25,7 @@ import com.mohuan.app.travel.TravelDay
 import com.mohuan.app.travel.TravelPlan
 import com.mohuan.app.travel.TravelPlanner
 import com.mohuan.app.travel.TripPref
+import com.mohuan.app.travel.SavedTravelPlanStore
 import com.mohuan.app.gap.GapAnalysis
 import com.mohuan.app.gap.GapEngine
 import com.mohuan.app.recommend.Outfit
@@ -204,6 +205,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 出行规划的原始入参，用于「换一批」重新生成
     private var travelParams: TravelQuery? = null
 
+    // ===== 出行计划（保存/生效/回避）=====
+    /** 当前已保存的出行计划列表（本地持久化） */
+    private val _savedTravelPlans = MutableStateFlow<List<SavedTravelPlanStore.SavedPlan>>(emptyList())
+    val savedTravelPlans: StateFlow<List<SavedTravelPlanStore.SavedPlan>> = _savedTravelPlans.asStateFlow()
+    /** 当前「生效中」的出行计划：日期范围内且定位到计划城市（无定位时按日期兜底不算生效） */
+    private val _activeTravelPlan = MutableStateFlow<SavedTravelPlanStore.SavedPlan?>(null)
+    val activeTravelPlan: StateFlow<SavedTravelPlanStore.SavedPlan?> = _activeTravelPlan.asStateFlow()
+    /** 本次出行规划生成时用户「我想带」的衣物 id（生成请求参数） */
+    private var travelSelectedIds: List<Long> = emptyList()
+
     // ===== 截图试同款 =====
     private val screenshotRecognizer = ScreenshotRecognizer()
     private val _screenshotItems = MutableStateFlow<List<ScreenshotItem>>(emptyList())
@@ -227,6 +238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoggedIn.value = cloud.isLoggedIn
         observeWardrobe()
         observeRecordsAndWish()
+        refreshSavedTravelPlans()
         // 启动时先加载缓存位置，秒开显示上次天气
         loadCachedWeather()
         // 启动时真实校验登录状态（token 是否过期/失效），校验完成后才点亮绿色登录态
@@ -672,6 +684,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * 取消「今天穿这套」：把今天包含这些衣物 id 的记录删掉。
+     * 仅在卡片显示「今天已穿」时调用（即今天确实记录过这套）。
+     */
+    fun removeWearToday(itemIds: List<Long>, onDone: (Boolean) -> Unit = {}) {
+        if (itemIds.isEmpty()) {
+            onDone(false)
+            return
+        }
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        viewModelScope.launch {
+            try {
+                val all = recordRepo.getAll()
+                val targetIds = itemIds.toSet()
+                all.filter { it.date == date && it.idList().toSet() == targetIds }
+                    .forEach { recordRepo.deleteById(it.id) }
+                onDone(true)
+            } catch (e: Exception) {
+                onDone(false)
+            }
+        }
+    }
+
+    /**
      * 某件衣物最近一次穿着日期（yyyy-MM-dd），从未穿过返回 null。
      * 遍历记录逐条查（记录量不大，直接算即可）。
      */
@@ -722,9 +757,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startDate: String,
         endDate: String,
         pref: TripPref = TripPref.GENERAL,
-        shuffle: Boolean = false
+        shuffle: Boolean = false,
+        selectedItemIds: List<Long> = travelSelectedIds
     ) {
         travelParams = TravelQuery(city, startDate, endDate, pref)
+        travelSelectedIds = selectedItemIds.distinct()
         viewModelScope.launch {
             _travelLoading.value = true
             _travelError.value = null
@@ -759,7 +796,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wardrobe = _wardrobe.value,
                     daysWeather = daysWeather,
                     pref = pref,
-                    shuffle = shuffle
+                    shuffle = shuffle,
+                    selectedItemIds = travelSelectedIds,
+                    avoidedIds = travelAvoidedIds.toList()
                 )
                 _travelPlan.value = plan
             } catch (e: Exception) {
@@ -782,9 +821,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _travelError.value = null
         _travelLoading.value = false
         travelParams = null
+        travelSelectedIds = emptyList()
+        travelAvoidedIds = emptySet()
     }
 
-    // ============ 截图试同款 ============
+    // ============ 出行计划保存 / 生效 / 回避 ============
+
+    /** 刷新已保存的出行计划列表，并重新判定当前「生效中」的计划 */
+    fun refreshSavedTravelPlans() {
+        val ctx = getApplication<Application>()
+        val plans = SavedTravelPlanStore.loadAll(ctx)
+        _savedTravelPlans.value = plans
+        val today = SavedTravelPlanStore.todayStr()
+        val currentCity = _weather.value?.cityName
+        val active = plans.firstOrNull { p ->
+            today >= p.startDate && today <= p.endDate &&
+                SavedTravelPlanStore.cityMatches(currentCity, p.city)
+        }
+        _activeTravelPlan.value = active
+    }
+
+    /**
+     * 把当前生成的出行规划保存为「生效计划」：
+     * 计划日期内 + 定位到计划城市 → 主页穿搭推荐只使用计划携带的衣物。
+     */
+    fun saveTravelPlan(plan: TravelPlan) {
+        val ctx = getApplication<Application>()
+        // 快照携带清单（品类 + 单品）
+        val packing = plan.packingList.map { pc ->
+            SavedTravelPlanStore.PackingGroup(
+                category = pc.category,
+                items = pc.items.map { pi ->
+                    SavedTravelPlanStore.PackingEntry(
+                        itemId = pi.item.id,
+                        label = listOf(pi.item.subtype.ifBlank { pi.item.category }, pi.item.color).joinToString(" · "),
+                        photoPath = pi.item.photoPath
+                    )
+                }
+            )
+        }
+        val allIds = plan.packingList.flatMap { pc -> pc.items.map { it.item.id } }.distinct()
+        val saved = SavedTravelPlanStore.SavedPlan(
+            id = System.currentTimeMillis(),
+            city = plan.city,
+            startDate = plan.startDate,
+            endDate = plan.endDate,
+            planItemIds = allIds,
+            avoidedIds = travelAvoidedIds.toList(),
+            packingSnapshot = packing
+        )
+        SavedTravelPlanStore.upsert(ctx, saved)
+        refreshSavedTravelPlans()
+    }
+
+    /** 删除已保存的出行计划：删除后不再限制主页推荐 */
+    fun deleteSavedTravelPlan(planId: Long) {
+        val ctx = getApplication<Application>()
+        SavedTravelPlanStore.delete(ctx, planId)
+        refreshSavedTravelPlans()
+        // 如果删的是当前生效计划，立即用全衣橱重新推荐
+        if (_activeTravelPlan.value == null) refreshRecommendation()
+    }
+
+    /** 本次出行规划中「回避」的衣物 id（生成时传入 TravelPlanner） */
+    private var travelAvoidedIds: Set<Long> = emptySet()
+
+    /**
+     * 出行计划里对某件衣物点「回避」：
+     * 把该衣物加入回避集合并重新生成携带清单（系统自动换成其它衣物）。
+     */
+    fun avoidTravelItem(itemId: Long) {
+        travelAvoidedIds = travelAvoidedIds + itemId
+        val p = travelParams ?: return
+        planTravel(p.city, p.startDate, p.endDate, p.pref, shuffle = false)
+    }
+
+    /** 取消某件衣物的「回避」 */
+    fun unAvoidTravelItem(itemId: Long) {
+        travelAvoidedIds = travelAvoidedIds - itemId
+        val p = travelParams ?: return
+        planTravel(p.city, p.startDate, p.endDate, p.pref, shuffle = false)
+    }
+
+    /** 当前正在生效计划时，主页推荐只使用计划携带的衣物 */
+    private fun activePlanWardrobe(): List<ClothingItem> {
+        val active = _activeTravelPlan.value ?: return _wardrobe.value
+        val allowed = active.planItemIds.toSet() - active.avoidedIds.toSet()
+        if (allowed.isEmpty()) return _wardrobe.value
+        return _wardrobe.value.filter { it.id in allowed }
+    }
+
+    /// ============ 截图试同款 ============
 
     /** 选择/上传截图后：保存到本地 → 调视觉模型识别里面有哪些衣物（单件/一套） */
     fun recognizeScreenshot(uri: android.net.Uri) {
@@ -1391,13 +1518,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshRecommendation(shuffle: Boolean = false) {
         val w = _weather.value ?: return
+        // 若用户有「生效中的出行计划」（日期内 + 定位到计划城市）：主页推荐只使用计划携带的衣物
+        val planWardrobe = activePlanWardrobe()
+        val usingPlan = _activeTravelPlan.value != null
         // 1. 先用本地规则引擎同步生成推荐（秒开，不阻塞）
         val ruleResult = if (_isTodayRecommend.value) {
-            outfitEngine.recommendToday(_wardrobe.value, w, shuffle)
+            outfitEngine.recommendToday(planWardrobe, w, shuffle)
         } else {
-            outfitEngine.recommend(_wardrobe.value, w, _currentSeason.value, shuffle)
+            outfitEngine.recommend(planWardrobe, w, _currentSeason.value, shuffle)
         }
-        _recommendation.value = ruleResult
+        val withPlanTip = if (usingPlan) {
+            val ap = _activeTravelPlan.value!!
+            ruleResult.copy(tips = listOf("✈️ 正在执行「${ap.city}」出行计划：只推荐计划携带的衣物（${ap.planItemIds.size - ap.avoidedIds.size} 件）") + ruleResult.tips)
+        } else ruleResult
+        _recommendation.value = withPlanTip
 
         // 2. 后台调用混元 AI 增强：成功后替换为 AI 优化过的结果，失败保持规则结果
         //    注意：shuffle（刷新一批）时不走 AI 增强，避免 AI 校验把随机结果拉回固定排序
@@ -1405,9 +1539,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!shuffle && ruleResult.outfits.isNotEmpty()) {
             val targetSeason = if (_isTodayRecommend.value) null else _currentSeason.value
             viewModelScope.launch {
-                val enhanced = outfitAi.enhance(_wardrobe.value, w, ruleResult.outfits, targetSeason)
+                val enhanced = outfitAi.enhance(planWardrobe, w, ruleResult.outfits, targetSeason)
                 if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
-                    _recommendation.value = ruleResult.copy(outfits = enhanced)
+                    _recommendation.value = withPlanTip.copy(outfits = enhanced)
                 }
             }
         }
@@ -1705,6 +1839,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyWeather(w: WeatherInfo) {
         _weather.value = w
         _inferredSeason.value = computeInferredSeason(w)
+        // 定位/天气城市变化后，重新判定「生效中的出行计划」（日期内 + 定位到计划城市）
+        refreshSavedTravelPlans()
     }
 
     /**
