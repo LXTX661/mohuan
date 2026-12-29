@@ -20,6 +20,15 @@ interface OutfitRecordDao {
     @Insert
     suspend fun insert(record: OutfitRecord): Long
 
+    /**
+     * 云端恢复时用：按 (date, itemIds) 去重插入，避免重启后重复；
+     * 返回插入的行 id（0 表示已存在未插入）。
+     */
+    suspend fun insertIfAbsent(record: OutfitRecord): Long {
+        val exists = getAll().any { it.date == record.date && it.itemIds == record.itemIds }
+        return if (exists) 0 else insert(record)
+    }
+
     @Query("DELETE FROM wear_records WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -32,6 +41,9 @@ interface OutfitRecordDao {
 interface WishDao {
     @Query("SELECT * FROM wish_list ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<WishItem>>
+
+    @Query("SELECT * FROM wish_list ORDER BY createdAt DESC")
+    suspend fun getAll(): List<WishItem>
 
     @Insert
     suspend fun insert(item: WishItem): Long

@@ -56,8 +56,14 @@ fun ScreenshotTryOnDialog(
     val tryOnRemaining by vm.tryOnRemaining.collectAsState()
     // 试穿后从衣橱挑出的推荐搭配（截图款 + 衣橱单品）
     val matchedOutfits by vm.screenshotMatchedOutfits.collectAsState()
+    // 推荐搭配的「模特试穿」状态（复用主试穿状态流）
+    val shotMatchedTryOnBusy by vm.shotMatchedTryOnBusy.collectAsState()
+    val allTryOnResults by vm.tryOnResults.collectAsState()
+    val allTryOnErrors by vm.tryOnError.collectAsState()
 
     var picked by remember { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
+    // 点过「模特试穿」的推荐搭配：记录它的 key → 结果路径
+    var matchedTryOnKey by remember { mutableStateOf<String?>(null) }
     var lastWishKey by remember { mutableStateOf("") }
     var useWardrobe by remember { mutableStateOf(true) }
     var pickedWardrobeIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -381,6 +387,33 @@ fun ScreenshotTryOnDialog(
                                         if (o.reason.isNotBlank()) {
                                             Spacer(Modifier.height(4.dp))
                                             Text(o.reason, fontSize = 10.sp, color = TextSecondary, maxLines = 2)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (tryOnGenerating) return@OutlinedButton
+                                                if (tryOnRemaining <= 0) {
+                                                    android.widget.Toast.makeText(ctx, "今日试穿次数已用完（每天 ${com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY} 次），明天再来吧", android.widget.Toast.LENGTH_LONG).show()
+                                                    return@OutlinedButton
+                                                }
+                                                val ws = o.items.filter { it.id > 0 }
+                                                val shotForTry = picked.map { it.name }.ifEmpty { selectedNames }
+                                                val items = ws.map { it.photoPath to com.mohuan.app.ui.screens.describeItemForTryOn(it) }
+                                                if (items.isEmpty()) {
+                                                    android.widget.Toast.makeText(ctx, "这套里没有可试穿的衣橱单品", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    vm.tryOnMatchedOutfit(o, items)
+                                                    android.widget.Toast.makeText(ctx, "正在生成模特试穿…（约 30 秒）", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            enabled = !tryOnGenerating,
+                                            modifier = Modifier.fillMaxWidth().height(32.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(vertical = 2.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(13.dp), tint = AccentTerracotta)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("模特试穿", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
                                         }
                                     }
                                 }

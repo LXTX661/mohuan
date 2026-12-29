@@ -23,6 +23,9 @@ class CloudSync(context: Context) {
     /** 模特底图云端存储（换手机/重装后登录同一账号可自动恢复） */
     val modelPhoto = CloudModelPhoto(client)
 
+    /** 用户附加数据：穿着记录（闲置率）/计划购买清单/出行计划 */
+    val userData = CloudUserData(client)
+
     /** 是否已登录（有 token） */
     val isLoggedIn: Boolean
         get() = client.accessToken != null

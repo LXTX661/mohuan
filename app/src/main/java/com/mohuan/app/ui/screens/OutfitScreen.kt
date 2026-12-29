@@ -1162,6 +1162,8 @@ private fun OutfitCard(outfit: Outfit, vm: MainViewModel) {
 }
 
 /** 给衣物生成一句描述（试穿指令里用），如「上装-白色卫衣」「中间层马甲-黑色马甲」 */
+internal fun describeItemForTryOn(item: ClothingItem): String = describeItem(item)
+
 private fun describeItem(item: ClothingItem): String {
     val isVest = com.mohuan.app.recommend.Layering.isVest(item)
     val role = when {

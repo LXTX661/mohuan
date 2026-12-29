@@ -581,8 +581,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // token 已失效：清除本地失效会话，避免后续同步反复报错
                 cloud.clearSession()
                 _isLoggedIn.value = false
+            } else {
+                // 已登录且有效：从云端恢复「穿着记录 / 计划购买清单 / 出行计划」（重装/换手机后自动找回）
+                restoreUserDataFromCloud()
             }
             _loginVerified.value = true
+        }
+    }
+
+    // ============ 穿着记录 / 计划清单 / 出行计划 的云端同步 ============
+
+    /** 是否正在同步用户附加数据 */
+    private val _userDataSyncing = MutableStateFlow(false)
+    val userDataSyncing: StateFlow<Boolean> = _userDataSyncing.asStateFlow()
+
+    /**
+     * 把「穿着记录 / 计划购买清单 / 出行计划」整体上传云端。
+     * 本地每次改动后调用；未登录时静默跳过。
+     */
+    fun pushUserDataToCloud() {
+        if (!cloud.isLoggedIn) return
+        viewModelScope.launch {
+            _userDataSyncing.value = true
+            try {
+                // 1) 穿着记录
+                runCatching { cloud.userData.pushWearRecords(recordRepo.getAll()) }
+                // 2) 计划购买清单（含图片 base64）
+                val wishes = wishRepo.getAll()
+                val photoMap = HashMap<Long, String>()
+                for (w in wishes) {
+                    CloudUserData.readImageB64(w.photoPath)?.let { photoMap[w.id] = it }
+                    CloudUserData.readImageB64(w.tryOnPath)?.let { photoMap[-w.id] = it }
+                }
+                runCatching { cloud.userData.pushWishList(wishes, photoMap) }
+                // 3) 出行计划
+                runCatching { cloud.userData.pushTravelPlans(SavedTravelPlanStore.loadAll(getApplication())) }
+            } finally {
+                _userDataSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * 从云端恢复「穿着记录 / 计划购买清单 / 出行计划」：
+     * 只补本地没有的（按 id 去重），不覆盖本地已有数据。
+     */
+    private fun restoreUserDataFromCloud() {
+        if (!cloud.isLoggedIn) return
+        viewModelScope.launch {
+            try {
+                // 1) 穿着记录
+                val cloudRecords = runCatching { cloud.userData.pullWearRecords() }.getOrDefault(emptyList())
+                if (cloudRecords.isNotEmpty()) {
+                    val localIds = recordRepo.getAll().map { it.id }.toSet()
+                    val localKeys = recordRepo.getAll().map { "${it.date}|${it.itemIds}" }.toSet()
+                    for (r in cloudRecords) {
+                        if (r.id !in localIds && "${r.date}|${r.itemIds}" !in localKeys) {
+                            runCatching { recordRepo.insertIfAbsent(r) }
+                        }
+                    }
+                }
+                // 2) 计划购买清单
+                val cloudWishes = runCatching { cloud.userData.pullWishList() }.getOrDefault(emptyList())
+                if (cloudWishes.isNotEmpty()) {
+                    val ctx = getApplication<Application>()
+                    val localWishes = wishRepo.getAll()
+                    val localKeys = localWishes.map { "${it.name}|${it.createdAt}" }.toSet()
+                    var maxId = localWishes.maxOfOrNull { it.id } ?: 0
+                    for (o in cloudWishes) {
+                        val name = o.optString("name", "")
+                        val createdAt = o.optLong("createdAt", 0)
+                        if ("$name|$createdAt" in localKeys) continue
+                        maxId++
+                        val photo = CloudUserData.writeImageB64(ctx, o.optString("photoB64", ""), "wish_photo")
+                        val tryOn = CloudUserData.writeImageB64(ctx, o.optString("tryOnB64", ""), "wish_tryon")
+                        runCatching {
+                            wishRepo.add(
+                                WishItem(
+                                    id = 0,
+                                    name = name,
+                                    category = o.optString("category", ""),
+                                    subtype = o.optString("subtype", ""),
+                                    color = o.optString("color", ""),
+                                    note = o.optString("note", ""),
+                                    photoPath = photo,
+                                    tryOnPath = tryOn,
+                                    purchased = o.optBoolean("purchased", false),
+                                    createdAt = if (createdAt > 0) createdAt else System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+                // 3) 出行计划
+                val cloudPlans = runCatching { cloud.userData.pullTravelPlans() }.getOrDefault(emptyList())
+                if (cloudPlans.isNotEmpty()) {
+                    val ctx = getApplication<Application>()
+                    val localPlans = SavedTravelPlanStore.loadAll(ctx)
+                    val localKeys = localPlans.map { "${it.city}|${it.startDate}|${it.endDate}" }.toSet()
+                    val toAdd = cloudPlans.filter { "${it.city}|${it.startDate}|${it.endDate}" !in localKeys }
+                    if (toAdd.isNotEmpty()) {
+                        SavedTravelPlanStore.saveAll(ctx, localPlans + toAdd)
+                        refreshSavedTravelPlans()
+                    }
+                }
+            } catch (e: Exception) {
+                // 静默失败，下次再试
+            }
         }
     }
 
@@ -675,6 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 onDone(true)
+                pushUserDataToCloud()
             } catch (e: Exception) {
                 onDone(false)
             }
@@ -732,11 +838,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val id = wishRepo.add(item)
             onDone(id)
+            pushUserDataToCloud()
         }
     }
 
     fun updateWishItem(item: WishItem) {
-        viewModelScope.launch { wishRepo.update(item) }
+        viewModelScope.launch {
+            wishRepo.update(item)
+            pushUserDataToCloud()
+        }
     }
 
     fun deleteWishItem(item: WishItem) {
@@ -744,6 +854,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             wishRepo.deleteById(item.id)
             PhotoStore.deleteImage(item.photoPath)
             if (item.tryOnPath.isNotBlank()) PhotoStore.deleteImage(item.tryOnPath)
+            pushUserDataToCloud()
         }
     }
 
@@ -875,6 +986,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         SavedTravelPlanStore.upsert(ctx, saved)
         refreshSavedTravelPlans()
+        pushUserDataToCloud()
     }
 
     /** 删除已保存的出行计划：删除后不再限制主页推荐 */
@@ -882,6 +994,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         SavedTravelPlanStore.delete(ctx, planId)
         refreshSavedTravelPlans()
+        pushUserDataToCloud()
         // 如果删的是当前生效计划，立即用全衣橱重新推荐
         if (_activeTravelPlan.value == null) refreshRecommendation()
     }
@@ -1012,6 +1125,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // 组装参考图：截图本身（作为截图中衣物的参考）+ 截图单品裁剪图 + 衣橱配合单品
         viewModelScope.launch {
+            // 截图衣物「是否要完整展示在最外层」的说明（毛衣不套外套、马甲穿最外）
+            val outerHint = buildString {
+                if (selectedItems.any { it.category == "上装" && !it.subtype.contains("马甲") && !it.subtype.contains("背心") && !it.name.contains("马甲") }) {
+                    append("【重要】截图里的上装（毛衣/卫衣/针织衫/T恤等）必须完整穿在最外层，**不要**给它套外套；画面中不要出现外套，保证上装的款式和颜色被完整看到。")
+                }
+                if (selectedItems.any { it.category == "上装" && (it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲")) }) {
+                    append("【重要】截图里的马甲必须穿在最外层：马甲里面配着一件衣橱里的内搭（领口/袖口露出），马甲外面**不要**再穿外套。")
+                }
+            }
             try {
                 val saveDir = java.io.File(ctx.filesDir, "screenshot_tryon")
                 // 自动从衣橱里挑最合适的单品补位（截图里已经有的类别不再重复补）
@@ -1019,9 +1141,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedItems = selectedItems,
                     manualWardrobe = wardrobeItems
                 )
-                val effectiveWardrobe = autoMatch.outfits.firstOrNull()?.items ?: emptyList()
-                // 优先用「最合适的一套」的单品；若手动选了衣橱衣物，则以手动为准
-                val finalWardrobeItems = if (wardrobeItems.isNotEmpty()) wardrobeItems else effectiveWardrobe
+                // 按截图衣物类型计算「试穿时该搭配的衣橱衣物」（毛衣不套外套、马甲要内搭在外）
+                // 试穿图的配合衣物：按截图衣物的类型规则决定「要穿在外面/里面什么」，避免把毛衣外套住
+                val tryOnWardrobeItems = pickTryOnCompanions(selectedItems, wardrobeItems.ifEmpty { autoMatch.topWardrobe.ifEmpty { autoMatch.outfits.firstOrNull()?.items?.filter { it.id > 0 } ?: emptyList() } })
+                val finalWardrobeItems = tryOnWardrobeItems
                 val wardrobePaths = mutableListOf<String>()
                 val wardrobeDescs = mutableListOf<String>()
                 // 衣橱里配合的衣物
@@ -1054,7 +1177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         itemDescs = itemDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        extraPrompt = "【本次试穿范围】$tryModeDesc"
+                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint"
                     )
                 } else {
                     tryOnGen.generateFromScreenshot(
@@ -1064,7 +1187,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         wardrobeDescs = wardrobeDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        tryModeDesc = tryModeDesc
+                        tryModeDesc = tryModeDesc + outerHint
                     )
                 }
                 if (result != null) {
@@ -1082,6 +1205,128 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _screenshotTryOnGenerating.value = false
             }
         }
+    }
+
+    // ============ 截图推荐搭配的「模特试穿」 ============
+    // 复用主试穿状态流（tryOnGenerating/tryOnResults/tryOnError），由弹窗里展示结果
+    private val _shotMatchedTryOnBusy = MutableStateFlow(false)
+    val shotMatchedTryOnBusy: StateFlow<Boolean> = _shotMatchedTryOnBusy.asStateFlow()
+
+    /** 对截图推荐搭配里的某套（衣橱单品）发起模特试穿，结果写入 tryOnResults[key] */
+    fun tryOnMatchedOutfit(outfit: Outfit, items: List<Pair<String, String>>) {
+        val ctx = getApplication<Application>()
+        if (!ModelPhotoStore.hasModel(ctx)) {
+            setTryOnError("__shot_match__", "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图")
+            _shotMatchedTryOnBusy.value = false
+            return
+        }
+        if (tryOnRemaining.value <= 0) {
+            setTryOnError("__shot_match__", "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧")
+            _shotMatchedTryOnBusy.value = false
+            return
+        }
+        if (_shotMatchedTryOnBusy.value) return
+        _shotMatchedTryOnBusy.value = true
+        val key = "__shot_match_${System.currentTimeMillis()}"
+        _shotMatchedTryOnBusy.value = true
+        viewModelScope.launch {
+            try {
+                _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                val modelPath = ModelPhotoStore.getPath(ctx)
+                if (modelPath == null) {
+                    setTryOnError(key, "还没有设置模特照片，请先设置模特底图")
+                    return@launch
+                }
+                val saveDir = java.io.File(ctx.filesDir, "tryon_cache")
+                val result = tryOnGen.generate(
+                    modelPath = modelPath,
+                    items = items,
+                    saveDir = saveDir,
+                    cacheName = key
+                )
+                if (result != null) {
+                    TryOnQuota.consume(ctx)
+                    _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    _tryOnResults.value = _tryOnResults.value + (key to result)
+                } else {
+                    setTryOnError(key, tryOnGen.lastError ?: "试穿生成失败，请稍后重试")
+                }
+            } catch (e: Exception) {
+                setTryOnError(key, "试穿生成失败：${e.message ?: "未知错误"}")
+            } finally {
+                _shotMatchedTryOnBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * 决定「试穿图」里配的衣橱衣物（按截图衣物类型规则）：
+     * - 截图是【毛衣/卫衣/针织衫/T恤/衬衫等上装】：不配外套（否则外套把毛衣盖住看不出效果），配下装+鞋
+     * - 截图是【马甲/羽绒马甲】：配一件内搭（穿在里面）+ 下装 + 鞋，马甲穿最外面
+     * - 截图是【外套】：可配内搭（显示层次，最外层仍是外套），配下装+鞋
+     * - 截图是【下装】：配上装 + 鞋
+     * - 截图是【鞋子】：配上装 + 下装（可选外套）
+     * - 截图是【连衣裙】：配鞋 + 可选外套
+     * - 整套截图（≥2 件）：都按截图衣物展示，只用衣橱补缺的类别
+     */
+    private fun pickTryOnCompanions(
+        selectedItems: List<ScreenshotItem>,
+        wardrobePool: List<ClothingItem>
+    ): List<ClothingItem> {
+        val wardrobe = wardrobePool.filter { it.id > 0 && !it.excluded }
+        val ref = wardrobe.ifEmpty { _wardrobe.value.filter { !it.excluded } }
+        if (ref.isEmpty()) return emptyList()
+        val shotCats = selectedItems.map { it.category }.toSet()
+        val basePool = wardrobePool
+        if (basePool.isEmpty()) return emptyList()
+        val result = mutableListOf<ClothingItem>()
+
+        fun pickByCat(category: String, take: Int = 2): List<ClothingItem> =
+            ref.filter { it.category == category }.take(take)
+
+        // 截图单品按类别逐个决定要补的衣橱单品
+        for (s in selectedItems) {
+            when (s.category) {
+                "上装" -> {
+                    // 马甲类（subtype 含「马甲」或「背心」）：要配一件内搭 + 下装 + 鞋，马甲在最外面
+                    val isVest = s.subtype.contains("马甲") || s.subtype.contains("背心") || s.name.contains("马甲")
+                    if (isVest) {
+                        // 内搭：优先保暖内搭/长袖T/衬衫，避免和截图同类（马甲不算）
+                        val inner = ref.filter {
+                            it.category == "上装" && !it.subtype.contains("马甲") &&
+                                (it.subtype.contains("内搭") || it.subtype.contains("T恤") || it.subtype.contains("衬衫") ||
+                                    it.subtype.contains("卫衣") || it.subtype.contains("毛衣") || it.subtype.contains("针织"))
+                        }.take(1)
+                        result.addAll(inner)
+                    }
+                    // 上装（非马甲）：不配外套（毛衣要完整展示）
+                    result.addAll(pickByCat("下装", 1))
+                    result.addAll(pickByCat("鞋子", 1))
+                }
+                "外套" -> {
+                    // 外套本身是最外层：可配内搭 + 下装 + 鞋
+                    result.addAll(ref.filter { it.category == "上装" }.take(1))
+                    result.addAll(pickByCat("下装", 1))
+                    result.addAll(pickByCat("鞋子", 1))
+                }
+                "下装" -> {
+                    result.addAll(ref.filter { it.category == "上装" }.take(1))
+                    result.addAll(pickByCat("鞋子", 1))
+                }
+                "连衣裙" -> {
+                    result.addAll(pickByCat("鞋子", 1))
+                }
+                "鞋子" -> {
+                    result.addAll(ref.filter { it.category == "上装" }.take(1))
+                    result.addAll(pickByCat("下装", 1))
+                }
+                else -> {}
+            }
+        }
+        // 去重（同类只保留 1~2 件）
+        val dedup = result.distinctBy { it.id }
+        // 若什么都没选到（如截图只有配饰），退化为「不限制」，让模型保持底图穿搭
+        return dedup
     }
 
     /**
@@ -1144,9 +1389,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (outfits.isEmpty()) {
             outfits.addAll(outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits.take(3))
         }
-        // 3) 去重、排序、最多 3 套；每套把「截图单品」补进 items（放在前面），便于界面展示
-        val finalOutfits = outfits
-            .map { o -> mergeShotItemsIntoOutfit(o, shotItems) }
+        // 3) 下面的「3 套推荐穿搭」：按当前气温从衣橱整体推荐（含外套叠穿等完整方案），
+        //    再把截图产品替换进对应槽位（展示「截图款 + 衣橱款」）
+        //    用户明确要求：下面的推荐要跟当前气温走，不能因为毛衣不配外套而不显示外套
+        val weatherOutfits = outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits
+        val mergedWeather = weatherOutfits.map { o -> mergeShotItemsIntoOutfit(o, shotItems) }
+        // 合并两批：优先按气温推荐（围绕截图衣物 + 整体气温），去重后取 3 套
+        val finalOutfits = (mergedWeather + outfits.map { o -> mergeShotItemsIntoOutfit(o, shotItems) })
             .distinctBy { o -> o.items.map { it.id }.sorted() }
             .sortedByDescending { it.score }
             .take(3)
