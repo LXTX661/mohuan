@@ -1129,11 +1129,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 截图衣物「是否要完整展示在最外层」的说明（毛衣不套外套、马甲穿最外）
             val outerHint = buildString {
                 if (selectedItems.any { it.category == "上装" && !it.subtype.contains("马甲") && !it.subtype.contains("背心") && !it.name.contains("马甲") }) {
-                    append("【重要】截图里的上装（毛衣/卫衣/针织衫/T恤等）必须完整穿在最外层，**不要**给它套外套；画面中不要出现外套，保证上装的款式和颜色被完整看到。")
+                    append("【重要】截图里的上装（毛衣/卫衣/针织衫/T恤等）必须完整穿在最外层，**不要**给它套外套、**不要**套马甲；画面中不要出现外套或马甲，保证上装的款式和颜色被完整看到。")
                 }
                 if (selectedItems.any { it.category == "上装" && (it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲")) }) {
                     append("【重要】截图里的马甲必须穿在最外层：马甲里面配着一件衣橱里的内搭（领口/袖口露出），马甲外面**不要**再穿外套。")
                 }
+                append("【严禁额外衣物】画面里只允许出现：截图选中的衣物 + 下面列出的衣橱单品。截图模特身上其它没选中的衣物（马甲/外套/内搭）一律不要出现。")
             }
             try {
                 val saveDir = java.io.File(ctx.filesDir, "screenshot_tryon")
@@ -1170,7 +1171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
                         }
-                        "$role-${it.color}${it.name}（来自截图，位置：${it.positionLabel()}）"
+                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，位置：${it.positionLabel()}）"
                     } + wardrobeDescs
                     tryOnGen.generateWithPrompt(
                         modelPath = modelPath,
@@ -1178,7 +1179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         itemDescs = itemDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint"
+                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint",
+                        strictSingleLayer = true
                     )
                 } else {
                     tryOnGen.generateFromScreenshot(
@@ -1436,7 +1438,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val bottom = (item.bottom * h / 1000f).toInt().coerceIn(top + 1, h)
                 val cropW = (right - left).coerceAtLeast(1)
                 val cropH = (bottom - top).coerceAtLeast(1)
-                val crop = android.graphics.Bitmap.createBitmap(bmp, left, top, cropW, cropH)
+                // 上装/下装这类「会被外套/马甲盖住」的类别，只裁中间主体区域：
+                // 避免把截图模特身上穿的其它衣物（马甲/外套/内搭）一起裁进来，导致模型把它们也复制到生成图里
+                val shrink = item.category == "上装" || item.category == "下装"
+                val useL: Int; val useT: Int; val useW: Int; val useH: Int
+                if (shrink) {
+                    val sx = (cropW * 0.18f).toInt()
+                    val sy = (cropH * 0.22f).toInt()
+                    useL = (left + sx).coerceIn(0, w - 1)
+                    useT = (top + sy).coerceIn(0, h - 1)
+                    useW = (cropW - sx * 2).coerceAtLeast(1).coerceAtMost(w - useL)
+                    useH = (cropH - sy * 2).coerceAtLeast(1).coerceAtMost(h - useT)
+                } else {
+                    useL = left; useT = top; useW = cropW; useH = cropH
+                }
+                val crop = android.graphics.Bitmap.createBitmap(bmp, useL, useT, useW, useH)
                 // 留白边：让单品图更好被模型识别（向外扩一点）
                 val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
                 outDir.mkdirs()

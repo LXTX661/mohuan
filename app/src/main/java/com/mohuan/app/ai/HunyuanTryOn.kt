@@ -107,7 +107,8 @@ class HunyuanTryOn {
         itemDescs: List<String>,
         saveDir: File,
         cacheName: String,
-        extraPrompt: String = ""
+        extraPrompt: String = "",
+        strictSingleLayer: Boolean = false
     ): String? = withContext(Dispatchers.IO) {
         try {
             lastError = null
@@ -131,7 +132,11 @@ class HunyuanTryOn {
                 return@withContext null
             }
             val itemDesc = itemDescs.joinToString("；")
-            val prompt = buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
+            val prompt = if (strictSingleLayer) {
+                buildScreenshotStrictPrompt(itemDesc, itemB64s.size) + extraPrompt
+            } else {
+                buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
+            }
             composeTryOn(modelB64, itemB64s, prompt, cacheFile)
         } catch (e: Exception) {
             lastError = "网络请求失败：${e.message ?: "未知错误"}"
@@ -179,13 +184,35 @@ class HunyuanTryOn {
                     append("图3~图${b64s.size + 1} 是衣橱里要配合搭配的衣物：${wardrobeDescs.joinToString("；")}。")
                 }
             }
-            val basePrompt = buildTryOnPrompt(refs, b64s.size)
+            val basePrompt = buildScreenshotStrictPrompt(refs, b64s.size)
             val prompt = basePrompt + "【本次试穿范围】$tryModeDesc"
             composeTryOn(modelB64, b64s, prompt, cacheFile)
         } catch (e: Exception) {
             lastError = "网络请求失败：${e.message ?: "未知错误"}"
             null
         }
+    }
+
+    /**
+     * 截图试穿专用严格指令：不做「内搭→上装→马甲→外套」的层级叠穿，
+     * 截图的衣服就是画面主角，绝不允许出现没提供的衣物（之前模型把截图里模特身上的马甲/外套搬到了生成图里）。
+     * 只配的衣橱单品（按截图类型选好的）必须原样出现。
+     */
+    private fun buildScreenshotStrictPrompt(itemDesc: String, extraImageCount: Int): String {
+        return "这是一张真实照片：图1是同一位站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景完全不变）。" +
+            "请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。" +
+            "【最高优先级 · 只允许出现这些衣物】画面里只能出现上面列出的衣物（图2~图${extraImageCount + 1}里提供的）和完整的身体（脸/手/脚）；" +
+            "**绝对不能**出现任何没有列出的衣物、马甲、外套、内搭、配饰——尤其不要把截图里模特自己穿的马甲/外套/别的衣服搬进来！" +
+            "【主角规则】截图里的这件衣服必须**完整穿在最外层**：不要在外面再套外套或马甲，衣领、袖子、衣身、图案、颜色都要能被完整看到；" +
+            "只有一件衣物时，模特身上就只穿这一件 + 下装 + 鞋。" +
+            "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是没有列在图2~图${extraImageCount + 1}中的，都必须从画面里去掉，不能保留；" +
+            "截图里模特身上的其它衣物（马甲/外套/内搭等）也不能出现，除非它在本次列出的衣物里。" +
+            "【换装要求】换上的衣物要自然贴合模特的身体——衣长、袖长、肩宽、裤长随模特体型自然变化，垂坠和轻微褶皱要真实；" +
+            "衣物的颜色、款式、材质、图案、纽扣、拉链等细节必须与对应参考图一致，不要改成别的颜色或款式。" +
+            "【画面质感】写实商业摄影风格，自然光线，布料有真实纹理，画面干净，**超高清晰度、细节丰富**" +
+            "（衣物缝线、拉链、纽扣、褶皱、材质纹理和模特五官、发丝都清晰锐利，不要糊、不要低清、不要涂抹感）；" +
+            "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
+            "【背景】保持图1的纯色背景不变，不要加任何杂物。"
     }
 
     /** 试穿核心指令（图1 = 模特底图，图2.. = 衣物参考图） */
