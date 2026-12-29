@@ -73,6 +73,18 @@ fun OutfitScreen(
     val wornTodayKeys = remember(wearRecordsTop, todayStrTop) {
         wearRecordsTop.filter { it.date == todayStrTop }.map { it.idList().toSet() }.toSet()
     }
+    // 排序助手：今天点过「今天穿这套」的搭配自动排到最前面（在 LazyColumn 外计算，避免 lambda 内调用 remember）
+    fun sortedByWorn(list: List<Outfit>): List<Outfit> =
+        list.sortedByDescending { o -> if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0 }
+    val scenarioOrdered = remember(scenarioRecommendation, wornTodayKeys) {
+        sortedByWorn(scenarioRecommendation?.outfits ?: emptyList())
+    }
+    val anchorOrdered = remember(anchorRecommendation, wornTodayKeys) {
+        sortedByWorn(anchorRecommendation?.outfits ?: emptyList())
+    }
+    val outfitsOrdered = remember(recommendation, wornTodayKeys) {
+        sortedByWorn(recommendation?.outfits ?: emptyList())
+    }
 
     if (showCityDialog) {
         CityInputDialog(
@@ -182,11 +194,6 @@ fun OutfitScreen(
                     }
                 }
             }
-            val scenarioOrdered = remember(scenarioRecommendation!!.outfits, wornTodayKeys) {
-                scenarioRecommendation!!.outfits.sortedByDescending { o ->
-                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
-                }
-            }
             items(scenarioOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
@@ -235,11 +242,6 @@ fun OutfitScreen(
                     onClick = { vm.refreshOutfits() }
                 )
             }
-            val anchorOrdered = remember(anchorRecommendation!!.outfits, wornTodayKeys) {
-                anchorRecommendation!!.outfits.sortedByDescending { o ->
-                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
-                }
-            }
             items(anchorOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
@@ -275,11 +277,6 @@ fun OutfitScreen(
                 }
             }
             // 今天点过「今天穿这套」的搭配：自动排到最前面
-            val outfitsOrdered = remember(recommendation!!.outfits, wornTodayKeys) {
-                recommendation!!.outfits.sortedByDescending { o ->
-                    if (o.items.map { it.id }.toSet() in wornTodayKeys) 1 else 0
-                }
-            }
             items(outfitsOrdered) { outfit ->
                 OutfitCard(outfit, vm)
             }
