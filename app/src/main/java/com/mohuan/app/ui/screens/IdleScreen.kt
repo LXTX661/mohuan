@@ -46,13 +46,25 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
         if (days >= 30) item to days else null
     }.sortedByDescending { it.second }
     val idleRate = if (total > 0) neverWorn.size * 100 / total else 0
+    /** 穿着率：穿过（至少一次）的衣物占比，与闲置率互补（穿着率 + 闲置率 = 100%） */
+    val wearRate = if (total > 0) wornCount * 100 / total else 0
+    /** 每件衣物的穿着次数（用于穿着率排行） */
+    val wearCounts = remember(records) {
+        val map = mutableMapOf<Long, Int>()
+        records.forEach { rec -> rec.idList().forEach { id -> map[id] = (map[id] ?: 0) + 1 } }
+        map
+    }
+    // 穿着率排行：穿得多的在前（只列穿过的）
+    val mostWorn = wardrobe.filter { (wearCounts[it.id] ?: 0) > 0 }
+        .sortedByDescending { wearCounts[it.id] ?: 0 }
+        .take(8)
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("闲置率统计", fontWeight = FontWeight.Bold)
+                        Text("穿着率与闲置率", fontWeight = FontWeight.Bold)
                         Text("根据你的穿着记录统计", fontSize = 11.sp, color = TextSecondary)
                     }
                 },
@@ -73,7 +85,7 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 概览卡片
+            // 概览卡片：穿着率（左）与闲置率（右）分开显示，两者互补 = 100%
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -82,11 +94,24 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${idleRate}%", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = AccentOrange)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
+                            // 左：穿着率
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${wearRate}%", fontSize = 38.sp, fontWeight = FontWeight.Bold, color = AccentSage)
+                                Text("穿着率", fontSize = 13.sp, color = TextSecondary)
+                                Text("$total 件里 ${wornCount} 件穿过", fontSize = 11.sp, color = TextPrimary)
+                            }
+                            // 中：分隔
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(58.dp)
+                                    .background(DividerColor)
+                            )
+                            // 右：闲置率
+                            Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text("${idleRate}%", fontSize = 38.sp, fontWeight = FontWeight.Bold, color = AccentOrange)
                                 Text("闲置率", fontSize = 13.sp, color = TextSecondary)
-                                Text("$total 件衣物里 ${neverWorn.size} 件从没穿过", fontSize = 12.sp, color = TextPrimary)
+                                Text("$total 件里 ${neverWorn.size} 件从没穿过", fontSize = 11.sp, color = TextPrimary)
                             }
                         }
                         Spacer(Modifier.height(12.dp))
@@ -102,6 +127,22 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
                             fontSize = 11.sp, color = TextSecondary, lineHeight = 17.sp
                         )
                     }
+                }
+            }
+
+            // 穿着率排行（穿过次数最多的衣物）
+            if (mostWorn.isNotEmpty()) {
+                item {
+                    Text("🏅 穿着率排行 · 穿得最多的衣物", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                }
+                items(mostWorn, key = { "worn_${it.id}" }) { item ->
+                    val cnt = wearCounts[item.id] ?: 0
+                    IdleItemRow(
+                        item = item,
+                        status = "$cnt 次",
+                        lastDate = vm.lastWornDate(item.id, records) ?: "",
+                        color = AccentSage
+                    )
                 }
             }
 
