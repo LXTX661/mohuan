@@ -1157,14 +1157,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return ScreenshotAutoMatch(finalOutfits, autoWardrobe)
     }
 
-    /** 把截图虚拟单品（id<0）合进搭配的 items 里，形成「截图款 + 衣橱款」的完整一套展示 */
+    /** 把截图虚拟单品（id<0）替换掉搭配里同角色的槽位，形成「截图款 + 衣橱款」的完整一套 */
     private fun mergeShotItemsIntoOutfit(o: Outfit, shotItems: List<ClothingItem>): Outfit {
-        // 同类别时保留截图款（展示优先看截图的衣服）
-        val shotCats = shotItems.map { it.category }.toSet()
-        val wardrobeOnly = o.items.filter { it.category !in shotCats || it.id < 0 }
-        val merged = (shotItems + wardrobeOnly).distinctBy { it.id }
+        val shotByCat = shotItems.associateBy { it.category }
+        val top = shotByCat["上装"] ?: o.top
+        val outer = shotByCat["外套"] ?: o.outerwear
+        val bottom = shotByCat["下装"] ?: o.bottom
+        val dress = shotByCat["连衣裙"] ?: o.dress
+        val shoes = shotByCat["鞋子"] ?: o.shoes
+        val acc = shotByCat["配饰"] ?: o.accessory
         return o.copy(
-            items = merged,
+            top = top, outerwear = outer, bottom = bottom, dress = dress, shoes = shoes, accessory = acc,
             name = if (shotItems.isNotEmpty()) "截图款搭配" else o.name,
             reason = "用衣橱单品的配色/厚薄围绕截图款搭配"
         )
