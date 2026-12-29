@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.mohuan.app.ui.MohuanApp
 import com.mohuan.app.ui.theme.MohuanTheme
+import com.mohuan.app.MohuanApp as AppHolder
 
 class MainActivity : ComponentActivity() {
 

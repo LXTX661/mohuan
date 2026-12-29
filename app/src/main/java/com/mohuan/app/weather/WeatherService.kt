@@ -37,6 +37,49 @@ class WeatherService {
         }
 
     /**
+     * 获取未来多天逐日预报（用于「出行规划」）：返回每天的天气摘要。
+     * Open-Meteo forecast_days 最多 16 天；超出范围时只返回能取到的部分。
+     */
+    suspend fun getDailyForecast(
+        lat: Double,
+        lng: Double,
+        days: Int
+    ): List<com.mohuan.app.travel.TravelDay> = withContext(Dispatchers.IO) {
+        val n = days.coerceIn(1, 16)
+        try {
+            val url = buildString {
+                append("https://api.open-meteo.com/v1/forecast?")
+                append("latitude=$lat&longitude=$lng")
+                append("&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+                append("&timezone=auto")
+                append("&forecast_days=$n")
+            }
+            val json = fetchJson(url) ?: return@withContext emptyList()
+            val daily = json.optJSONObject("daily") ?: return@withContext emptyList()
+            val times = daily.optJSONArray("time") ?: return@withContext emptyList()
+            val codes = daily.optJSONArray("weather_code")
+            val maxs = daily.optJSONArray("temperature_2m_max")
+            val mins = daily.optJSONArray("temperature_2m_min")
+            val probs = daily.optJSONArray("precipitation_probability_max")
+            val list = mutableListOf<com.mohuan.app.travel.TravelDay>()
+            for (i in 0 until times.length()) {
+                list.add(
+                    com.mohuan.app.travel.TravelDay(
+                        date = times.optString(i, ""),
+                        tempMin = mins?.optDouble(i, 0.0) ?: 0.0,
+                        tempMax = maxs?.optDouble(i, 0.0) ?: 0.0,
+                        weatherCode = codes?.optInt(i, 0) ?: 0,
+                        precipProb = probs?.optInt(i, 0) ?: 0
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
      * Open-Meteo 按经纬度获取天气
      */
     private fun tryGetOpenMeteo(lat: Double, lng: Double, cityName: String): WeatherInfo? {

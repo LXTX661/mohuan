@@ -78,7 +78,7 @@ class HunyuanTryOn {
                 return@withContext null
             }
 
-            // 衣物图片：同步提升到 1024 长边 / 品质 88，细节更清楚
+            // 衣物图片：同步提升到 1280 长边 / 品质 90，细节更清楚
             val itemB64s = items.mapNotNull { (path, _) ->
                 ImageBase64.encode(path, maxDim = 1280, quality = 90)
             }
@@ -89,123 +89,226 @@ class HunyuanTryOn {
 
             // 构造「要换哪些部位」的指令：按衣物角色说明，让模型知道必须换、换在哪里
             val itemDesc = items.joinToString("；") { (_, desc) -> desc }
-
-            // 穿搭层级（从里到外）：内搭 → 上装 → 马甲（中间层）→ 外套 → 下装 → 鞋。
-            // 用户反馈的真实错误：马甲被穿在了羽绒服外面（实际生活里马甲应穿在羽绒服里面、内搭外面）。
-            // 这里把层级顺序写死进指令，防止模型乱套。
-            val layerHint =
-                "【穿搭层级 · 从里到外严格按顺序穿】" +
-                    "内搭（最贴身衣层）→ 上装 → 马甲/羽绒马甲（中间层）→ 外套（羽绒服/大衣等最外层）→ 下装 → 鞋子。" +
-                    "马甲/羽绒马甲必须穿在所有外套的里面：它压在外套下面，只从外套的开襟/领口露出；" +
-                    "绝对不能把马甲套在羽绒服/外套外面！反过来，外套是最外面一层，要盖在马甲和上装外面。" +
-                    "穿马甲时，马甲里面必须能看到一件内搭/上装（领口/袖口自然露出），不能光着穿马甲。" +
-                    "如果同一套里同时有「马甲」和「外套」，画面中必须能看到：内搭 → 马甲 → 外套，三层依次叠穿。" +
-                    "全身只有下装处能看到裤子、脚上是鞋子，不要出现重复的衣物或错位的叠穿。"
-
-            val prompt =
-                "这是一张真实照片：图1是同一位站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景完全不变）。" +
-                    "请把模特身上的衣服，换成图2~图${itemB64s.size + 1}中对应的衣物：${itemDesc}。" +
-                    layerHint +
-                    "【换装要求】只替换指定部位的衣物，其他部位（脸、头发、手、没被替换的衣物、背景）保持原样；" +
-                    "换上的衣物要自然贴合模特的身体——衣长、袖长、肩宽、裤长随模特体型自然变化，走路/站立时的垂坠和轻微褶皱要真实；" +
-                    "衣物的颜色、款式、材质、图案、纽扣、拉链等细节必须与对应参考图一致，不要改成别的颜色或款式。" +
-                    "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是本次没有列在图2~图${itemB64s.size + 1}中的，" +
-                    "都必须**从画面里去掉**，不能保留原来的样子！\n" +
-                    "特别注意：如果图1的模特里面穿了一件内搭（毛衣/花毛衣/衬衫/卫衣等），而这次提供的衣物里没有包含「内搭」这一件，" +
-                    "就**不要在画面里保留那件旧内搭**——要么把它去掉（领口处只保留新上装/外套），要么只露出本次提供的那件上装。" +
-                    "**绝不允许保留图1里原有的衣服**（例如模特底图里原本的花毛衣被保留下来，让它看起来像衣橱里其实没有的衣物）。\n" +
-                    "画面里出现的衣物，只能是「参考图2~图${itemB64s.size + 1}提供的衣物」+「完整的身体（脸/手/脚）」；" +
-                    "不要添加任何没有提供的衣物，也不要保留底图里原有的衣物。" +
-                    "【画面质感】写实商业摄影风格，自然光线，布料有真实纹理，画面干净，**超高清晰度、细节丰富**" +
-                    "（衣物的缝线、拉链、纽扣、褶皱、材质纹理和模特的脸部五官、发丝都清晰锐利，不要糊、不要低清、不要涂抹感）；" +
-                    "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
-                    "【背景】保持图1的纯色背景不变，不要加任何杂物。"
-
-            val userContent = JSONArray().apply {
-                put(JSONObject().apply {
-                    put("type", "image_url")
-                    put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$modelB64"))
-                })
-                itemB64s.forEach { b64 ->
-                    put(JSONObject().apply {
-                        put("type", "image_url")
-                        put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))
-                    })
-                }
-            }
-
-            val body = JSONObject().apply {
-                put("model", "hy-image-v3.5")
-                put("task_type", "image2image")
-                put("generation_mode", "single_non_local_edit")
-                put("skip_llm", JSONObject().put("value", true))
-                put("resize_max_pixels", 4194304)
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", userContent)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "assistant")
-                        put("tool_calls", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("id", "generate@call_0")
-                                put("type", "function")
-                                put("function", JSONObject().apply {
-                                    put("name", "generate")
-                                    put("arguments", JSONObject().apply {
-                                        put("recaption", prompt)
-                                        // 0 = 模特底图，1..N = 各件衣物
-                                        put("source_image_indices_list", JSONArray().apply {
-                                            put(0)
-                                            for (i in 1..itemB64s.size) put(i)
-                                        })
-                                    }.toString())
-                                })
-                            })
-                        })
-                    })
-                })
-            }
-
-            val request = Request.Builder()
-                .url(HunyuanConfig.IMAGE_BASE_URL)
-                .addHeader("Authorization", "Bearer ${HunyuanConfig.API_KEY}")
-                .addHeader("Content-Type", "application/json")
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            val reply = client.newCall(request).execute().use { resp ->
-                val text = resp.body?.string() ?: ""
-                if (!resp.isSuccessful) {
-                    lastError = parseErrorMessage(text, resp.code)
-                    return@withContext null
-                }
-                text
-            }
-
-            val url = parseImageUrl(reply)
-            if (url.isBlank()) {
-                lastError = "试穿接口未返回图片，请稍后重试"
-                return@withContext null
-            }
-
-            // 下载图片（接口返回 http，强制转 https）
-            val httpsUrl = if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
-            val imgReq = Request.Builder().url(httpsUrl).get().build()
-            val bytes = client.newCall(imgReq).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.bytes()
-            }
-            if (bytes == null || bytes.isEmpty()) {
-                lastError = "试穿图片下载失败，请检查网络后重试"
-                return@withContext null
-            }
-            cacheFile.writeBytes(bytes)
-            cacheFile.absolutePath
+            val prompt = buildTryOnPrompt(itemDesc, itemB64s.size)
+            composeTryOn(modelB64, itemB64s, prompt, cacheFile)
         } catch (e: Exception) {
             lastError = "网络请求失败：${e.message ?: "未知错误"}"
             null
         }
+    }
+
+    /**
+     * 通用试穿：图1 用户全身照 + 图2..N 衣物参考图 + 自定义换装指令。
+     * 用于「截图试同款」（把截图里的衣物 + 衣橱里的搭配穿到自己身上）。
+     */
+    suspend fun generateWithPrompt(
+        modelPath: String,
+        itemPaths: List<String>,
+        itemDescs: List<String>,
+        saveDir: File,
+        cacheName: String,
+        extraPrompt: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            if (!File(modelPath).exists()) {
+                lastError = "模特底图不存在，请先设置模特照片"
+                return@withContext null
+            }
+            saveDir.mkdirs()
+            val cacheFile = File(saveDir, "$cacheName.jpg")
+            if (cacheFile.exists() && cacheFile.length() > 0) {
+                return@withContext cacheFile.absolutePath
+            }
+            val modelB64 = ImageBase64.encode(modelPath, maxDim = 2048, quality = 92)
+            if (modelB64 == null) {
+                lastError = "模特底图读取失败，请重新设置模特照片"
+                return@withContext null
+            }
+            val itemB64s = itemPaths.mapNotNull { ImageBase64.encode(it, maxDim = 1280, quality = 90) }
+            if (itemB64s.isEmpty()) {
+                lastError = "没有可用的参考衣物图片"
+                return@withContext null
+            }
+            val itemDesc = itemDescs.joinToString("；")
+            val prompt = buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
+            composeTryOn(modelB64, itemB64s, prompt, cacheFile)
+        } catch (e: Exception) {
+            lastError = "网络请求失败：${e.message ?: "未知错误"}"
+            null
+        }
+    }
+
+    /**
+     * 截图专用试穿：图1 模特底图 + 图2 截图原图（截图中衣物以图2为参考） + 衣橱配合衣物。
+     * 适合「截图试同款」：模型可以看着截图里的整套搭配来还原。
+     */
+    suspend fun generateFromScreenshot(
+        modelPath: String,
+        screenshotPath: String,
+        wardrobePaths: List<String>,
+        wardrobeDescs: List<String>,
+        saveDir: File,
+        cacheName: String,
+        tryModeDesc: String
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            if (!File(modelPath).exists()) {
+                lastError = "模特底图不存在，请先设置模特照片"
+                return@withContext null
+            }
+            saveDir.mkdirs()
+            val cacheFile = File(saveDir, "$cacheName.jpg")
+            val modelB64 = ImageBase64.encode(modelPath, maxDim = 2048, quality = 92)
+            if (modelB64 == null) {
+                lastError = "模特底图读取失败，请重新设置模特照片"
+                return@withContext null
+            }
+            val shotB64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90)
+            if (shotB64 == null) {
+                lastError = "截图读取失败，请重新选择图片"
+                return@withContext null
+            }
+            val wardrobeB64s = wardrobePaths.mapNotNull { ImageBase64.encode(it, maxDim = 1280, quality = 90) }
+            val b64s = mutableListOf(shotB64)
+            b64s.addAll(wardrobeB64s)
+            val refs = buildString {
+                append("图2 是用户手机截图（其中的衣物是本次要试穿的同款，请严格按照图2里的款式/颜色/材质还原到模特身上）；")
+                if (wardrobeDescs.isNotEmpty()) {
+                    append("图3~图${b64s.size + 1} 是衣橱里要配合搭配的衣物：${wardrobeDescs.joinToString("；")}。")
+                }
+            }
+            val basePrompt = buildTryOnPrompt(refs, b64s.size)
+            val prompt = basePrompt + "【本次试穿范围】$tryModeDesc"
+            composeTryOn(modelB64, b64s, prompt, cacheFile)
+        } catch (e: Exception) {
+            lastError = "网络请求失败：${e.message ?: "未知错误"}"
+            null
+        }
+    }
+
+    /** 试穿核心指令（图1 = 模特底图，图2.. = 衣物参考图） */
+    private fun buildTryOnPrompt(itemDesc: String, extraImageCount: Int): String {
+        // 穿搭层级（从里到外）：内搭 → 上装 → 马甲（中间层）→ 外套 → 下装 → 鞋。
+        // 用户反馈的真实错误：马甲被穿在了羽绒服外面（实际生活里马甲应穿在羽绒服里面、内搭外面）。
+        // 这里把层级顺序写死进指令，防止模型乱套。
+        val layerHint =
+            "【穿搭层级 · 从里到外严格按顺序穿】" +
+                "内搭（最贴身衣层）→ 上装 → 马甲/羽绒马甲（中间层）→ 外套（羽绒服/大衣等最外层）→ 下装 → 鞋子。" +
+                "马甲/羽绒马甲必须穿在所有外套的里面：它压在外套下面，只从外套的开襟/领口露出；" +
+                "绝对不能把马甲套在羽绒服/外套外面！反过来，外套是最外面一层，要盖在马甲和上装外面。" +
+                "穿马甲时，马甲里面必须能看到一件内搭/上装（领口/袖口自然露出），不能光着穿马甲。" +
+                "如果同一套里同时有「马甲」和「外套」，画面中必须能看到：内搭 → 马甲 → 外套，三层依次叠穿。" +
+                "全身只有下装处能看到裤子、脚上是鞋子，不要出现重复的衣物或错位的叠穿。"
+
+        return "这是一张真实照片：图1是同一位站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景完全不变）。" +
+            "请把模特身上的衣服，换成图2~图${extraImageCount + 1}中对应的衣物：${itemDesc}。" +
+            layerHint +
+            "【换装要求】只替换指定部位的衣物，其他部位（脸、头发、手、没被替换的衣物、背景）保持原样；" +
+            "换上的衣物要自然贴合模特的身体——衣长、袖长、肩宽、裤长随模特体型自然变化，走路/站立时的垂坠和轻微褶皱要真实；" +
+            "衣物的颜色、款式、材质、图案、纽扣、拉链等细节必须与对应参考图一致，不要改成别的颜色或款式。" +
+            "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是本次没有列在图2~图${extraImageCount + 1}中的，" +
+            "都必须**从画面里去掉**，不能保留原来的样子！\n" +
+            "特别注意：如果图1的模特里面穿了一件内搭（毛衣/花毛衣/衬衫/卫衣等），而这次提供的衣物里没有包含「内搭」这一件，" +
+            "就**不要在画面里保留那件旧内搭**——要么把它去掉（领口处只保留新上装/外套），要么只露出本次提供的那件上装。" +
+            "**绝不允许保留图1里原有的衣服**（例如模特底图里原本的花毛衣被保留下来，让它看起来像衣橱里其实没有的衣物）。\n" +
+            "画面里出现的衣物，只能是「参考图2~图${extraImageCount + 1}提供的衣物」+「完整的身体（脸/手/脚）」；" +
+            "不要添加任何没有提供的衣物，也不要保留底图里原有的衣物。" +
+            "【画面质感】写实商业摄影风格，自然光线，布料有真实纹理，画面干净，**超高清晰度、细节丰富**" +
+            "（衣物的缝线、拉链、纽扣、褶皱、材质纹理和模特的脸部五官、发丝都清晰锐利，不要糊、不要低清、不要涂抹感）；" +
+            "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
+            "【背景】保持图1的纯色背景不变，不要加任何杂物。"
+    }
+
+    /** 调用图生图接口并下载结果到 [cacheFile] */
+    private suspend fun composeTryOn(
+        modelB64: String,
+        itemB64s: List<String>,
+        prompt: String,
+        cacheFile: File
+    ): String? {
+        val userContent = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "image_url")
+                put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$modelB64"))
+            })
+            itemB64s.forEach { b64 ->
+                put(JSONObject().apply {
+                    put("type", "image_url")
+                    put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))
+                })
+            }
+        }
+
+        val body = JSONObject().apply {
+            put("model", "hy-image-v3.5")
+            put("task_type", "image2image")
+            put("generation_mode", "single_non_local_edit")
+            put("skip_llm", JSONObject().put("value", true))
+            put("resize_max_pixels", 4194304)
+            put("messages", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", userContent)
+                })
+                put(JSONObject().apply {
+                    put("role", "assistant")
+                    put("tool_calls", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("id", "generate@call_0")
+                            put("type", "function")
+                            put("function", JSONObject().apply {
+                                put("name", "generate")
+                                put("arguments", JSONObject().apply {
+                                    put("recaption", prompt)
+                                    // 0 = 模特底图，1..N = 各件衣物
+                                    put("source_image_indices_list", JSONArray().apply {
+                                        put(0)
+                                        for (i in 1..itemB64s.size) put(i)
+                                    })
+                                }.toString())
+                            })
+                        })
+                    })
+                })
+            })
+        }
+
+        val request = Request.Builder()
+            .url(HunyuanConfig.IMAGE_BASE_URL)
+            .addHeader("Authorization", "Bearer ${HunyuanConfig.API_KEY}")
+            .addHeader("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val reply = client.newCall(request).execute().use { resp ->
+            val text = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) {
+                lastError = parseErrorMessage(text, resp.code)
+                return null
+            }
+            text
+        }
+
+        val url = parseImageUrl(reply)
+        if (url.isBlank()) {
+            lastError = "试穿接口未返回图片，请稍后重试"
+            return null
+        }
+
+        // 下载图片（接口返回 http，强制转 https）
+        val httpsUrl = if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
+        val imgReq = Request.Builder().url(httpsUrl).get().build()
+        val bytes = client.newCall(imgReq).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.bytes()
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            lastError = "试穿图片下载失败，请检查网络后重试"
+            return null
+        }
+        cacheFile.writeBytes(bytes)
+        return cacheFile.absolutePath
     }
 
     private fun parseErrorMessage(text: String, code: Int): String {

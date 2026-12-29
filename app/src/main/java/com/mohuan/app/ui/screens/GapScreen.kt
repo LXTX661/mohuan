@@ -24,11 +24,19 @@ import com.mohuan.app.ui.vm.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GapScreen(vm: MainViewModel, onOpenModelSettings: () -> Unit = {}) {
+fun GapScreen(
+    vm: MainViewModel,
+    onOpenModelSettings: () -> Unit = {},
+    onOpenWishList: () -> Unit = {},
+    onOpenTravelPlan: () -> Unit = {},
+    onOpenIdleStats: () -> Unit = {}
+) {
     val gap by vm.gap.collectAsState()
     val season by vm.currentSeason.collectAsState()
     val wardrobe by vm.wardrobe.collectAsState()
     val hasModelPhoto by vm.hasModelPhoto.collectAsState()
+    val wishList by vm.wishList.collectAsState()
+    val wearRecords by vm.wearRecords.collectAsState()
 
     LazyColumn(
         modifier = Modifier
@@ -89,6 +97,38 @@ fun GapScreen(vm: MainViewModel, onOpenModelSettings: () -> Unit = {}) {
                         lineHeight = 20.sp
                     )
                 }
+            }
+        }
+
+        // 功能入口区：出行规划 / 计划购买清单 / 闲置率统计
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GapQuickEntry(
+                    icon = Icons.Filled.Luggage,
+                    title = "出行规划",
+                    subtitle = "按目的地天气",
+                    onClick = onOpenTravelPlan,
+                    modifier = Modifier.weight(1f)
+                )
+                GapQuickEntry(
+                    icon = Icons.Filled.ShoppingBag,
+                    title = "计划购买清单",
+                    subtitle = "${wishList.count { !it.purchased }} 件待买",
+                    onClick = onOpenWishList,
+                    modifier = Modifier.weight(1f)
+                )
+                GapQuickEntry(
+                    icon = Icons.Filled.ShoppingCartCheckout,
+                    title = "闲置率统计",
+                    subtitle = "已记 ${wearRecords.size} 次",
+                    onClick = onOpenIdleStats,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -214,6 +254,35 @@ fun GapScreen(vm: MainViewModel, onOpenModelSettings: () -> Unit = {}) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** 缺口页快捷入口卡片（出行规划 / 计划购买清单 / 闲置率统计） */
+@Composable
+private fun GapQuickEntry(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = WarmCard),
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(icon, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+            Text(subtitle, fontSize = 10.sp, color = TextSecondary, maxLines = 1)
         }
     }
 }

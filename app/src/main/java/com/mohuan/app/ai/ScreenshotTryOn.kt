@@ -1,0 +1,124 @@
+package com.mohuan.app.ai
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 截图试同款的「截图衣物识别」：
+ * 上传手机截图 → 视觉模型识别截图里有哪些衣物（单件/一套），返回「衣物名称 + 大致位置」。
+ * 后续用户选择把哪件（或整套）穿到自己身上，并配合衣橱里的衣服生成试穿图。
+ */
+data class ScreenshotItem(
+    // 在截图里的位置（0~1000 归一化坐标，方便把单品从截图里裁剪出来存为计划清单图片）
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    // 识别出的名称/类别/颜色/风格
+    val name: String,
+    val category: String,
+    val subtype: String = "",
+    val color: String = ""
+) {
+    /** 给模型看的位置描述，如「图片左侧、偏上的位置」 */
+    fun positionLabel(): String {
+        val cx = (left + right) / 2
+        val cy = (top + bottom) / 2
+        val h = when { cx < 330 -> "左侧"; cx < 660 -> "中间"; else -> "右侧" }
+        val v = when { cy < 330 -> "上方"; cy < 660 -> "中部"; else -> "下方" }
+        return "图片${h}${v}"
+    }
+}
+
+class ScreenshotRecognizer(
+    private val client: HunyuanClient = HunyuanClient()
+) {
+    private val systemPrompt =
+        "你是一位电商服装识别专家。用户上传一张手机截图（可能是商品详情页、穿搭博主的照片、电商一件套图等），" +
+            "请只识别截图里「正在售卖的衣物 / 模特身上穿的衣物」，排除人像、背景、手机界面、文字、水印、赠品、价格标签等非衣物内容。" +
+            "输出 JSON 数组。要求：\n" +
+            "1. 如果截图是一整套搭配（模特穿着上装+下装+鞋），把每件单品都单独列出；如果只有一件，只列一件。\n" +
+            "2. 每件单品输出字段：left/top/right/bottom（整数，0~1000 归一化坐标，表示这件单品在截图中的外接矩形范围），" +
+            "name（简短中文名称，如「白色针织开衫」「黑色直筒西裤」），category（只能取：上装/外套/下装/连衣裙/鞋子/配饰），" +
+            "subtype（细分类型，如 毛衣/牛仔裤/运动鞋/呢大衣/半身裙，没有可留空），color（主要颜色，如 黑色/白色/卡其色/牛仔蓝）。\n" +
+            "3. 只输出 JSON 数组，不要输出任何解释文字、不要 Markdown 代码块。"
+
+    /** 最近一次失败原因（供 UI 透传） */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /**
+     * 识别截图里的衣物。
+     * @return 识别出的衣物列表；失败返回空列表（原因见 [lastError]）
+     */
+    suspend fun recognize(screenshotPath: String): List<ScreenshotItem> {
+        lastError = null
+        val b64 = ImageBase64.encode(screenshotPath, maxDim = 1024, quality = 88)
+        if (b64 == null) {
+            lastError = "截图读取失败，请重新选择图片"
+            return emptyList()
+        }
+        val reply = client.chatWithImage(
+            system = systemPrompt,
+            userText = "请识别这张截图里的衣物，按 JSON 数组输出，给出每件单品的位置坐标。",
+            imageBase64 = b64
+        )
+        if (reply.isNullOrBlank()) {
+            lastError = "识别接口调用失败，请检查网络后重试"
+            return emptyList()
+        }
+        val arr = parseJsonArray(reply)
+        val result = mutableListOf<ScreenshotItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name", "")
+            val category = normalizeCategory(o.optString("category", ""))
+            val left = o.optInt("left", 100).coerceIn(0, 1000)
+            val top = o.optInt("top", 100).coerceIn(0, 1000)
+            val right = o.optInt("right", 900).coerceIn(0, 1000)
+            val bottom = o.optInt("bottom", 900).coerceIn(0, 1000)
+            if (name.isBlank() && category.isBlank()) continue
+            result.add(
+                ScreenshotItem(
+                    left = minOf(left, right - 50),
+                    top = minOf(top, bottom - 50),
+                    right = maxOf(right, left + 50),
+                    bottom = maxOf(bottom, top + 50),
+                    name = name.ifBlank { category },
+                    category = category,
+                    subtype = o.optString("subtype", ""),
+                    color = o.optString("color", "")
+                )
+            )
+        }
+        if (result.isEmpty()) lastError = "没有识别出截图里的衣物，试试换一张更清晰的截图"
+        return result
+    }
+
+    private fun normalizeCategory(raw: String): String {
+        val t = raw.trim()
+        val allowed = listOf("上装", "外套", "下装", "连衣裙", "鞋子", "配饰")
+        return allowed.firstOrNull { t.contains(it) } ?: ""
+    }
+
+    private fun parseJsonArray(reply: String): JSONArray {
+        // 去掉 markdown 代码块与前后文字
+        val start = reply.indexOf('[')
+        val end = reply.lastIndexOf(']')
+        if (start >= 0 && end > start) {
+            val sub = reply.substring(start, end + 1)
+            runCatching { return JSONArray(sub) }
+        }
+        // 兜底：可能是单个对象
+        val s2 = reply.indexOf('{')
+        val e2 = reply.lastIndexOf('}')
+        if (s2 >= 0 && e2 > s2) {
+            runCatching {
+                val o = JSONObject(reply.substring(s2, e2 + 1))
+                return JSONArray().put(o)
+            }
+        }
+        return JSONArray()
+    }
+}

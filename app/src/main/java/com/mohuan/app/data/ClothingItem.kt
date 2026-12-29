@@ -37,5 +37,7 @@ data class ClothingItem(
     /** 云端记录 id（0 表示尚未同步到云端） */
     val cloudId: Long = 0,
     /** 本地已修改、尚未同步到云端（已上传的衣物被编辑后置 true，单独/批量上传成功后置 false） */
-    val dirty: Boolean = false
+    val dirty: Boolean = false,
+    /** 「暂不推荐」：开启后穿搭推荐暂时不搭配这件衣物（衣橱里仍保留，随时可恢复） */
+    val excluded: Boolean = false
 )

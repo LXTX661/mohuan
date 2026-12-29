@@ -44,6 +44,7 @@ fun AddClothingScreen(
     var thickness by remember { mutableStateOf("适中") }
     var isWarm by remember { mutableStateOf(false) }
     var isWaterproof by remember { mutableStateOf(false) }
+    var excluded by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var selectedStyles by remember { mutableStateOf(setOf<String>()) }
     var showCamera by remember { mutableStateOf(false) }
@@ -301,6 +302,18 @@ fun AddClothingScreen(
                 }
             }
 
+            // 暂不推荐（歇一歇）：勾选后穿搭推荐不会搭配这件衣物，衣橱里仍保留
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = excluded, onCheckedChange = { excluded = it })
+                Text("暂不推荐（歇一歇）", fontWeight = FontWeight.Medium)
+            }
+            Text(
+                "勾选后，穿搭推荐和出行规划会暂时跳过这件衣物（衣橱里仍保留，可随时在编辑里恢复）",
+                fontSize = 11.sp,
+                color = TextSecondary,
+                lineHeight = 16.sp
+            )
+
             // 风格标签（预设多选）
             StyleTagsSelector(selectedStyles) { selectedStyles = it }
 
@@ -331,7 +344,8 @@ fun AddClothingScreen(
                             isWaterproof = isWaterproof,
                             styleTags = selectedStyles.joinToString(","),
                             note = note,
-                            aiRecognized = false
+                            aiRecognized = false,
+                            excluded = excluded
                         )
                     ) { onBack() }
                 },

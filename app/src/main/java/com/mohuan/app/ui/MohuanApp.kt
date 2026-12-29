@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,9 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Detail : Screen("detail/{itemId}/{index}", "详情", Icons.Filled.Checkroom)
     object Login : Screen("login", "登录", Icons.Filled.Cloud)
     object ModelPhoto : Screen("model_photo", "模特底图", Icons.Filled.Checkroom)
+    object WishList : Screen("wish_list", "计划购买清单", Icons.Filled.ShoppingBag)
+    object TravelPlan : Screen("travel_plan", "出行规划", Icons.Filled.Luggage)
+    object IdleStats : Screen("idle_stats", "闲置率统计", Icons.Filled.ShoppingBag)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
@@ -52,7 +56,8 @@ fun MohuanApp(
     val currentRoute = backStackEntry?.destination?.route
     val isDetail = currentRoute == Screen.Detail.route
     val isFullScreen = isDetail || currentRoute == Screen.Login.route ||
-        currentRoute == Screen.ModelPhoto.route
+        currentRoute == Screen.ModelPhoto.route || currentRoute == Screen.WishList.route ||
+        currentRoute == Screen.TravelPlan.route || currentRoute == Screen.IdleStats.route
 
     // App 启动后后台静默刷新定位（发现位置变化自动更新天气，不打断用户）
     LaunchedEffect(Unit) {
@@ -96,7 +101,28 @@ fun MohuanApp(
             composable(Screen.Gap.route) {
                 GapScreen(
                     vm = vm,
-                    onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) }
+                    onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) },
+                    onOpenWishList = { navController.navigate(Screen.WishList.route) },
+                    onOpenTravelPlan = { navController.navigate(Screen.TravelPlan.route) },
+                    onOpenIdleStats = { navController.navigate(Screen.IdleStats.route) }
+                )
+            }
+            composable(Screen.WishList.route) {
+                com.mohuan.app.ui.screens.WishListScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.TravelPlan.route) {
+                com.mohuan.app.ui.screens.TravelPlanScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.IdleStats.route) {
+                com.mohuan.app.ui.screens.IdleScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() }
                 )
             }
             composable(Screen.Add.route) {

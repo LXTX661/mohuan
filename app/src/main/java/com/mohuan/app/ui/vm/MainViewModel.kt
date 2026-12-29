@@ -10,11 +10,21 @@ import com.mohuan.app.ai.HunyuanOutfitAi
 import com.mohuan.app.ai.HunyuanTryOn
 import com.mohuan.app.ai.ModelPhotoStore
 import com.mohuan.app.ai.RecognizedClothing
+import com.mohuan.app.ai.ScreenshotItem
+import com.mohuan.app.ai.ScreenshotRecognizer
 import com.mohuan.app.ai.TryOnQuota
 import com.mohuan.app.cloud.CloudSync
 import com.mohuan.app.data.ClothingItem
 import com.mohuan.app.data.ClothingRepository
+import com.mohuan.app.data.OutfitRecord
+import com.mohuan.app.data.OutfitRecordRepository
 import com.mohuan.app.data.PhotoStore
+import com.mohuan.app.data.WishItem
+import com.mohuan.app.data.WishRepository
+import com.mohuan.app.travel.TravelDay
+import com.mohuan.app.travel.TravelPlan
+import com.mohuan.app.travel.TravelPlanner
+import com.mohuan.app.travel.TripPref
 import com.mohuan.app.gap.GapAnalysis
 import com.mohuan.app.gap.GapEngine
 import com.mohuan.app.recommend.Outfit
@@ -170,12 +180,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _modelBgError = MutableStateFlow<String?>(null)
     val modelBgError: StateFlow<String?> = _modelBgError.asStateFlow()
 
+    // ===== 穿着记录（闲置率统计） =====
+    private lateinit var recordRepo: OutfitRecordRepository
+    private val _wearRecords = MutableStateFlow<List<OutfitRecord>>(emptyList())
+    val wearRecords: StateFlow<List<OutfitRecord>> = _wearRecords.asStateFlow()
+
+    // ===== 计划购买清单 =====
+    private lateinit var wishRepo: WishRepository
+    private val _wishList = MutableStateFlow<List<WishItem>>(emptyList())
+    val wishList: StateFlow<List<WishItem>> = _wishList.asStateFlow()
+
+    // ===== 出行规划 =====
+    private val travelPlanner = TravelPlanner()
+    private val _travelPlan = MutableStateFlow<TravelPlan?>(null)
+    val travelPlan: StateFlow<TravelPlan?> = _travelPlan.asStateFlow()
+    private val _travelLoading = MutableStateFlow(false)
+    val travelLoading: StateFlow<Boolean> = _travelLoading.asStateFlow()
+    private val _travelError = MutableStateFlow<String?>(null)
+    val travelError: StateFlow<String?> = _travelError.asStateFlow()
+    // 出行规划的原始入参，用于「换一批」重新生成
+    private var travelParams: TravelQuery? = null
+
+    // ===== 截图试同款 =====
+    private val screenshotRecognizer = ScreenshotRecognizer()
+    private val _screenshotItems = MutableStateFlow<List<ScreenshotItem>>(emptyList())
+    val screenshotItems: StateFlow<List<ScreenshotItem>> = _screenshotItems.asStateFlow()
+    private val _screenshotRecognizing = MutableStateFlow(false)
+    val screenshotRecognizing: StateFlow<Boolean> = _screenshotRecognizing.asStateFlow()
+    private val _screenshotError = MutableStateFlow<String?>(null)
+    val screenshotError: StateFlow<String?> = _screenshotError.asStateFlow()
+    private val _screenshotTryOnGenerating = MutableStateFlow(false)
+    val screenshotTryOnGenerating: StateFlow<Boolean> = _screenshotTryOnGenerating.asStateFlow()
+    private val _screenshotTryOnResult = MutableStateFlow<String?>(null)
+    val screenshotTryOnResult: StateFlow<String?> = _screenshotTryOnResult.asStateFlow()
+    private val _screenshotTryOnError = MutableStateFlow<String?>(null)
+    val screenshotTryOnError: StateFlow<String?> = _screenshotTryOnError.asStateFlow()
+    private var screenshotPath: String? = null
+
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
+        recordRepo = OutfitRecordRepository(app.database.outfitRecordDao())
+        wishRepo = WishRepository(app.database.wishDao())
         cloud.restoreSession()
         _isLoggedIn.value = cloud.isLoggedIn
         observeWardrobe()
+        observeRecordsAndWish()
         // 启动时先加载缓存位置，秒开显示上次天气
         loadCachedWeather()
         // 启动时真实校验登录状态（token 是否过期/失效），校验完成后才点亮绿色登录态
@@ -576,6 +626,392 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
             Math.sin(dLng / 2) * Math.sin(dLng / 2)
         return 6371.0 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+    }
+
+    private fun observeRecordsAndWish() {
+        viewModelScope.launch {
+            recordRepo.observeAll().collect { _wearRecords.value = it }
+        }
+        viewModelScope.launch {
+            wishRepo.observeAll().collect { _wishList.value = it }
+        }
+    }
+
+    // ============ 穿着记录 / 闲置率统计 ============
+
+    /**
+     * 记录今天穿了这套搭配：把搭配里的衣物都记为今天穿过。
+     * @param itemIds 这套搭配的衣物 id
+     */
+    fun recordWear(itemIds: List<Long>, outfitName: String = "", onDone: (Boolean) -> Unit = {}) {
+        if (itemIds.isEmpty()) {
+            onDone(false)
+            return
+        }
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        viewModelScope.launch {
+            try {
+                recordRepo.add(
+                    OutfitRecord(
+                        itemIds = itemIds.joinToString(","),
+                        date = date,
+                        outfitName = outfitName
+                    )
+                )
+                onDone(true)
+            } catch (e: Exception) {
+                onDone(false)
+            }
+        }
+    }
+
+    /** 删除一条穿着记录 */
+    fun deleteWearRecord(id: Long) {
+        viewModelScope.launch { recordRepo.deleteById(id) }
+    }
+
+    /**
+     * 某件衣物最近一次穿着日期（yyyy-MM-dd），从未穿过返回 null。
+     * 遍历记录逐条查（记录量不大，直接算即可）。
+     */
+    fun lastWornDate(itemId: Long, records: List<OutfitRecord> = _wearRecords.value): String? {
+        return records.firstOrNull { it.idList().contains(itemId) }?.date
+    }
+
+    /** 某件衣物累计穿过次数 */
+    fun wornCount(itemId: Long, records: List<OutfitRecord> = _wearRecords.value): Int =
+        records.count { it.idList().contains(itemId) }
+
+    /** 衣橱里「暂不推荐」的衣物数量提示（切换后调用） */
+    fun toggleExcluded(item: ClothingItem) {
+        updateItem(item.copy(excluded = !item.excluded))
+    }
+
+    // ============ 计划购买清单 ============
+
+    fun addWishItem(item: WishItem, onDone: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = wishRepo.add(item)
+            onDone(id)
+        }
+    }
+
+    fun updateWishItem(item: WishItem) {
+        viewModelScope.launch { wishRepo.update(item) }
+    }
+
+    fun deleteWishItem(item: WishItem) {
+        viewModelScope.launch {
+            wishRepo.deleteById(item.id)
+            PhotoStore.deleteImage(item.photoPath)
+            if (item.tryOnPath.isNotBlank()) PhotoStore.deleteImage(item.tryOnPath)
+        }
+    }
+
+    // ============ 出行规划 ============
+
+    /**
+     * 生成出行规划：
+     * 1. 搜城市拿到经纬度
+     * 2. 取该城市从出发日到今天起 N 天的逐日天气预报（Open-Meteo 最多 16 天）
+     * 3. 交给 [TravelPlanner] 按天数/天气/行李箱容量生成携带清单 + 搭配 + 特别推荐
+     */
+    fun planTravel(
+        city: String,
+        startDate: String,
+        endDate: String,
+        pref: TripPref = TripPref.GENERAL,
+        shuffle: Boolean = false
+    ) {
+        travelParams = TravelQuery(city, startDate, endDate, pref)
+        viewModelScope.launch {
+            _travelLoading.value = true
+            _travelError.value = null
+            try {
+                val geo = runCatching { weatherService.searchCity(city) }.getOrNull()?.firstOrNull()
+                if (geo == null) {
+                    _travelError.value = "没找到城市「$city」，请检查城市名（如：三亚、哈尔滨）"
+                    _travelPlan.value = null
+                    return@launch
+                }
+                val pureName = geo.cityName.split(Regex("\\s+")).first()
+                // 出行天数
+                val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                val startMs = runCatching { sdf.parse(startDate)?.time }.getOrNull()
+                val endMs = runCatching { sdf.parse(endDate)?.time }.getOrNull()
+                val days = if (startMs != null && endMs != null && endMs >= startMs) {
+                    ((endMs - startMs) / (24 * 3600 * 1000L)).toInt() + 1
+                } else 1
+                // 取该城市未来 16 天逐日预报（不依赖出发日与今天的关系，直接按今天起全部发出，再截取）
+                val all = runCatching { weatherService.getDailyForecast(geo.latitude, geo.longitude, 16) }
+                    .getOrDefault(emptyList())
+                // 从 all 里取出发日~返程日范围内的日期
+                val startKey = startDate.trim()
+                val endKey = endDate.trim()
+                val inRange = all.filter { it.date >= startKey && it.date <= endKey }
+                val daysWeather: List<TravelDay> = if (inRange.isNotEmpty()) inRange
+                else all.take(days).ifEmpty { all.take(1) }
+                val plan = travelPlanner.plan(
+                    city = pureName,
+                    startDate = startDate,
+                    endDate = endDate,
+                    wardrobe = _wardrobe.value,
+                    daysWeather = daysWeather,
+                    pref = pref,
+                    shuffle = shuffle
+                )
+                _travelPlan.value = plan
+            } catch (e: Exception) {
+                _travelError.value = "生成出行规划失败：${e.message ?: "请稍后重试"}"
+            } finally {
+                _travelLoading.value = false
+            }
+        }
+    }
+
+    /** 出行规划「换一批」：同样的城市/日期/偏好重新生成 */
+    fun refreshTravelPlan() {
+        val p = travelParams ?: return
+        planTravel(p.city, p.startDate, p.endDate, p.pref, shuffle = true)
+    }
+
+    /** 清除出行规划结果 */
+    fun clearTravelPlan() {
+        _travelPlan.value = null
+        _travelError.value = null
+        _travelLoading.value = false
+        travelParams = null
+    }
+
+    // ============ 截图试同款 ============
+
+    /** 选择/上传截图后：保存到本地 → 调视觉模型识别里面有哪些衣物（单件/一套） */
+    fun recognizeScreenshot(uri: android.net.Uri) {
+        val ctx = getApplication<Application>()
+        val saved = runCatching { PhotoStore.saveImage(ctx, uri) }.getOrNull()
+        if (saved == null || !java.io.File(saved).exists()) {
+            _screenshotError.value = "截图保存失败，请重试"
+            return
+        }
+        screenshotPath = saved
+        _screenshotItems.value = emptyList()
+        _screenshotTryOnResult.value = null
+        _screenshotTryOnError.value = null
+        _screenshotError.value = null
+        _screenshotRecognizing.value = true
+        viewModelScope.launch {
+            try {
+                val items = screenshotRecognizer.recognize(saved)
+                _screenshotItems.value = items
+                if (items.isEmpty()) {
+                    _screenshotError.value = screenshotRecognizer.lastError ?: "没有识别出截图里的衣物"
+                }
+            } catch (e: Exception) {
+                _screenshotError.value = "识别失败：${e.message ?: "未知错误"}"
+            } finally {
+                _screenshotRecognizing.value = false
+            }
+        }
+    }
+
+    /** 当前截图路径（用于加入计划清单时裁剪衣物图） */
+    fun screenshotPathSnapshot(): String? = screenshotPath
+
+    /** 把截图里的某件衣物按位置裁剪成图片（加入计划清单时用） */
+    suspend fun cropPathFor(screenshotPath: String, item: ScreenshotItem?): String? {
+        if (item == null || screenshotPath.isBlank()) return null
+        return cropFromScreenshot(screenshotPath, item)
+    }
+
+    /** 清除截图试同款的状态（关闭弹窗/换一张） */
+    fun clearScreenshotState() {
+        screenshotPath = null
+        _screenshotItems.value = emptyList()
+        _screenshotRecognizing.value = false
+        _screenshotError.value = null
+        _screenshotTryOnResult.value = null
+        _screenshotTryOnError.value = null
+    }
+
+    /**
+     * 截图试穿：把选中的截图单品穿到自己身上；
+     * @param selectedItems      要来自截图的单品（整套试穿时是全部）
+     * @param tryMode            试穿范围描述，如「整套试穿」「只试穿上衣」
+     * @param wardrobeItems      配合的衣橱衣物（可为空）
+     */
+    fun tryOnScreenshot(
+        selectedItems: List<ScreenshotItem>,
+        tryMode: String,
+        wardrobeItems: List<ClothingItem>
+    ) {
+        val ctx = getApplication<Application>()
+        if (!ModelPhotoStore.hasModel(ctx)) {
+            _screenshotTryOnError.value = "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图"
+            return
+        }
+        // 如果截图里有多个识别项而用户只选了其中一件：把未选中的项也作为「背景搭配」传入，避免整套截图被乱套
+        val shotItems = _screenshotItems.value
+        if (shotItems.size > 1 && selectedItems.size == 1 && wardrobeItems.isEmpty()) {
+            // 未选其他项 → 由提示语说明：只换这一件，其他部位保持底图
+        }
+        val shot = screenshotPath
+        if (shot == null) {
+            _screenshotTryOnError.value = "请先上传一张截图"
+            return
+        }
+        val modelPath = ModelPhotoStore.getPath(ctx)
+        if (modelPath == null) {
+            _screenshotTryOnError.value = "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图"
+            return
+        }
+        if (selectedItems.isEmpty()) {
+            _screenshotTryOnError.value = "请至少选择一件要试穿的衣物"
+            return
+        }
+        if (_screenshotTryOnGenerating.value) return
+        if (TryOnQuota.remaining(ctx) <= 0) {
+            _screenshotTryOnError.value = "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧"
+            return
+        }
+        _screenshotTryOnGenerating.value = true
+        _screenshotTryOnError.value = null
+        _screenshotTryOnResult.value = null
+
+        // 组装参考图：截图本身（作为截图中衣物的参考）+ 截图单品裁剪图 + 衣橱配合单品
+        viewModelScope.launch {
+            try {
+                val saveDir = java.io.File(ctx.filesDir, "screenshot_tryon")
+                val wardrobePaths = mutableListOf<String>()
+                val wardrobeDescs = mutableListOf<String>()
+                // 衣橱里配合的衣物
+                for (w in wardrobeItems) {
+                    wardrobePaths.add(w.photoPath)
+                    wardrobeDescs.add(describeWardrobeItemForTryOn(w))
+                }
+                val cacheName = "screenshot_${System.currentTimeMillis()}"
+                // 试穿范围描述：整套 / 截图里的某几件
+                val names = selectedItems.joinToString("、") { it.name }
+                val tryModeDesc = when {
+                    selectedItems.size >= 2 -> "截图是一整套，把截图里的「$names」整套穿到模特身上。"
+                    else -> "只把截图里的这一件（$tryMode：$names）穿到模特身上，其他部位用衣橱配合衣物或保持模特底图穿搭。"
+                }
+                // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
+                val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
+                val result = if (crops.isNotEmpty() && crops.size == selectedItems.size) {
+                    // 用裁剪单品图（更聚焦）+ 衣橱配合
+                    val itemPaths = crops + wardrobePaths
+                    val itemDescs = selectedItems.mapIndexed { i, it ->
+                        val role = when (it.category) {
+                            "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
+                            "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
+                        }
+                        "$role-${it.color}${it.name}（来自截图，位置：${it.positionLabel()}）"
+                    } + wardrobeDescs
+                    tryOnGen.generateWithPrompt(
+                        modelPath = modelPath,
+                        itemPaths = itemPaths,
+                        itemDescs = itemDescs,
+                        saveDir = saveDir,
+                        cacheName = cacheName,
+                        extraPrompt = "【本次试穿范围】$tryModeDesc"
+                    )
+                } else {
+                    tryOnGen.generateFromScreenshot(
+                        modelPath = modelPath,
+                        screenshotPath = shot,
+                        wardrobePaths = wardrobePaths,
+                        wardrobeDescs = wardrobeDescs,
+                        saveDir = saveDir,
+                        cacheName = cacheName,
+                        tryModeDesc = tryModeDesc
+                    )
+                }
+                if (result != null) {
+                    TryOnQuota.consume(ctx)
+                    _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    _screenshotTryOnResult.value = result
+                } else {
+                    _screenshotTryOnError.value = tryOnGen.lastError ?: "试穿生成失败，请稍后重试"
+                }
+            } catch (e: Exception) {
+                _screenshotTryOnError.value = "试穿生成失败：${e.message ?: "未知错误"}"
+            } finally {
+                _screenshotTryOnGenerating.value = false
+            }
+        }
+    }
+
+    /** 把截图里的某个单品（坐标 0~1000）裁剪成独立图片，存到 filesDir/crops，失败返回 null */
+    private suspend fun cropFromScreenshot(screenshotPath: String, item: ScreenshotItem): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                val bmp = android.graphics.BitmapFactory.decodeFile(screenshotPath) ?: return@withContext null
+                val w = bmp.width
+                val h = bmp.height
+                val left = (item.left * w / 1000f).toInt().coerceIn(0, w - 1)
+                val top = (item.top * h / 1000f).toInt().coerceIn(0, h - 1)
+                val right = (item.right * w / 1000f).toInt().coerceIn(left + 1, w)
+                val bottom = (item.bottom * h / 1000f).toInt().coerceIn(top + 1, h)
+                val cropW = (right - left).coerceAtLeast(1)
+                val cropH = (bottom - top).coerceAtLeast(1)
+                val crop = android.graphics.Bitmap.createBitmap(bmp, left, top, cropW, cropH)
+                // 留白边：让单品图更好被模型识别（向外扩一点）
+                val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
+                outDir.mkdirs()
+                val outFile = java.io.File(outDir, "crop_${System.currentTimeMillis()}_${item.left}.jpg")
+                java.io.FileOutputStream(outFile).use { fos ->
+                    crop.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, fos)
+                }
+                outFile.absolutePath
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+    /** 截图单品裁剪图用于「计划购买清单」的图片展示 */
+    suspend fun saveScreenshotCropForWish(screenshotPath: String, item: ScreenshotItem): String? =
+        cropFromScreenshot(screenshotPath, item)
+
+    /** 衣橱衣物在试穿指令里的角色描述（截图试穿用） */
+    private fun describeWardrobeItemForTryOn(item: ClothingItem): String {
+        val isVest = com.mohuan.app.recommend.Layering.isVest(item)
+        val role = when {
+            isVest -> "中间层马甲"
+            item.category == "上装" -> "上装"
+            item.category == "下装" -> "下装"
+            item.category == "外套" -> "外套（最外层）"
+            item.category == "连衣裙" -> "连衣裙"
+            item.category == "鞋子" -> "鞋子"
+            item.category == "配饰" -> "配饰"
+            else -> "衣物"
+        }
+        val type = if (item.subtype.isNotBlank() && item.subtype != "未细分") item.subtype else item.category
+        val color = if (item.color.isNotBlank() && item.color != "未识别") item.color else ""
+        return "$role-${color}${type}（来自衣橱）"
+    }
+
+    /** 同步调用版裁剪（内部直接在主线程做 IO 不安全，但加 btn 都是小图；实际在协程里调） */
+    fun cropNow(screenshotPath: String, item: ScreenshotItem?): String? {
+        if (item == null || screenshotPath.isBlank()) return null
+        return runCatching { cropFromScreenshotBlocking(screenshotPath, item) }.getOrNull()
+    }
+
+    private fun cropFromScreenshotBlocking(screenshotPath: String, item: ScreenshotItem): String? {
+        val bmp = android.graphics.BitmapFactory.decodeFile(screenshotPath) ?: return null
+        val w = bmp.width
+        val h = bmp.height
+        val left = (item.left * w / 1000f).toInt().coerceIn(0, w - 1)
+        val top = (item.top * h / 1000f).toInt().coerceIn(0, h - 1)
+        val right = (item.right * w / 1000f).toInt().coerceIn(left + 1, w)
+        val bottom = (item.bottom * h / 1000f).toInt().coerceIn(top + 1, h)
+        val crop = android.graphics.Bitmap.createBitmap(bmp, left, top, right - left, bottom - top)
+        val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
+        outDir.mkdirs()
+        val outFile = java.io.File(outDir, "crop_${System.currentTimeMillis()}_${item.left}.jpg")
+        java.io.FileOutputStream(outFile).use { fos ->
+            crop.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, fos)
+        }
+        return outFile.absolutePath
     }
 
     private fun observeWardrobe() {
@@ -1315,4 +1751,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 data class ImageGenResult(
     val images: List<String>,
     val error: String? = null
+)
+
+/** 出行规划的查询参数（用于「换一批」重算） */
+data class TravelQuery(
+    val city: String,
+    val startDate: String,
+    val endDate: String,
+    val pref: TripPref
 )

@@ -453,6 +453,18 @@ private fun WardrobeItemCard(
                         modifier = Modifier.size(12.dp)
                     )
                 }
+                // 「暂不推荐（歇一歇）」角标：左下角小标签，提示这件衣物不参与推荐
+                if (item.excluded) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text("歇一歇", fontSize = 9.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
             Row(
                 modifier = Modifier

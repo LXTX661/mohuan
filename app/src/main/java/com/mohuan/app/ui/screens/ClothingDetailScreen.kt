@@ -199,6 +199,7 @@ private fun EditClothingScreen(
     var thickness by remember { mutableStateOf(item.thickness) }
     var isWarm by remember { mutableStateOf(item.isWarm) }
     var isWaterproof by remember { mutableStateOf(item.isWaterproof) }
+    var excluded by remember { mutableStateOf(item.excluded) }
     var note by remember { mutableStateOf(item.note) }
     var selectedStyles by remember { mutableStateOf(item.styleTags.split(",").filter { it.isNotBlank() }.toSet()) }
 
@@ -238,7 +239,8 @@ private fun EditClothingScreen(
                                     isWarm = isWarm,
                                     isWaterproof = isWaterproof,
                                     styleTags = selectedStyles.joinToString(","),
-                                    note = note
+                                    note = note,
+                                    excluded = excluded
                                 ),
                                 withPhoto = photoChanged
                             )
@@ -407,6 +409,18 @@ private fun EditClothingScreen(
                     Text("防水")
                 }
             }
+
+            // 暂不推荐（歇一歇）：勾选后穿搭推荐/出行规划暂时跳过这件衣物，衣橱里仍保留
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = excluded, onCheckedChange = { excluded = it })
+                Text("暂不推荐（歇一歇）", fontWeight = FontWeight.Medium)
+            }
+            Text(
+                "勾选后，穿搭推荐和出行规划会暂时跳过这件衣物（衣橱里仍保留，取消勾选即恢复推荐）",
+                fontSize = 11.sp,
+                color = TextSecondary,
+                lineHeight = 16.sp
+            )
 
             // 风格标签
             Column {

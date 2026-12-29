@@ -61,7 +61,9 @@ class OutfitEngine {
         //    - 今日推荐模式：按当前实时气温，全部纳入，靠 tempFit 打分排序
         //    - 选具体季节：严格匹配该季节（含四季通用），并叠加「该季节不适合的厚度/保暖衣物剔除」
         //      —— 修复：之前用 matchesWithAdjacent 把相邻季节（点夏季把春/秋）也放进来，导致推荐乱
-        val available = wardrobe.filter { item ->
+        //    先排除用户设置了「暂不推荐」的衣物
+        val eligible = wardrobe.filter { !it.excluded }
+        val available = eligible.filter { item ->
             if (todayMode) {
                 true
             } else {
@@ -684,7 +686,7 @@ class OutfitEngine {
         fun jitterScore(base: Int): Int =
             if (shuffle) (base + rnd.nextInt(-8, 9)).coerceIn(0, 100) else base
 
-        val others = wardrobe.filter { it.id != anchor.id }
+        val others = wardrobe.filter { it.id != anchor.id && !it.excluded }
         // shuffle 时先打乱各类候选，让每次刷新选中的搭配不同（否则候选排序固定，刷新结果不变）
         val tops = others.filter { it.category == ClothingCategory.TOP.label }.let { if (shuffle) it.shuffled() else it }
         val outerwear = others.filter { it.category == ClothingCategory.OUTERWEAR.label }.let { if (shuffle) it.shuffled() else it }
