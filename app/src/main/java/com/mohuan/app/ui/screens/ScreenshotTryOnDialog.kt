@@ -56,14 +56,10 @@ fun ScreenshotTryOnDialog(
     val tryOnRemaining by vm.tryOnRemaining.collectAsState()
     // 试穿后从衣橱挑出的推荐搭配（截图款 + 衣橱单品）
     val matchedOutfits by vm.screenshotMatchedOutfits.collectAsState()
-    // 推荐搭配的「模特试穿」状态（复用主试穿状态流）
-    val shotMatchedTryOnBusy by vm.shotMatchedTryOnBusy.collectAsState()
-    val shotMatchedKey by vm.shotMatchedKey.collectAsState()
-    val allTryOnResults by vm.tryOnResults.collectAsState()
-    val allTryOnErrors by vm.tryOnError.collectAsState()
-    // 当前这次推荐搭配试穿的结果图 / 错误（key 来自 ViewModel）
-    val shotMatchedResult = shotMatchedKey?.let { allTryOnResults[it] }
-    val shotMatchedError = shotMatchedKey?.let { allTryOnErrors[it] }
+    // 推荐搭配的「模特试穿」：按套（index）记录状态/结果/错误
+    val shotMatchedBusyIndex by vm.shotMatchedBusyIndex.collectAsState()
+    val shotMatchedResults by vm.shotMatchedResults.collectAsState()
+    val shotMatchedErrors by vm.shotMatchedErrors.collectAsState()
 
     var picked by remember { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
     var lastWishKey by remember { mutableStateOf("") }
@@ -86,6 +82,7 @@ fun ScreenshotTryOnDialog(
             picked = emptyList()
             showResult = false
             lastWishKey = ""
+            vm.clearShotMatchedResultsForNewShot()
             vm.recognizeScreenshot(uri)
         }
     }
@@ -391,9 +388,14 @@ fun ScreenshotTryOnDialog(
                                             Text(o.reason, fontSize = 10.sp, color = TextSecondary, maxLines = 2)
                                         }
                                         Spacer(Modifier.height(6.dp))
+                                        // 本套是否在生成 / 是否已有结果
+                                        val thisBusy = shotMatchedBusyIndex == idx
+                                        val anyBusy = shotMatchedBusyIndex >= 0
+                                        val thisResult = shotMatchedResults[idx]
+                                        val thisError = shotMatchedErrors[idx]
                                         OutlinedButton(
                                             onClick = {
-                                                if (shotMatchedTryOnBusy) return@OutlinedButton
+                                                if (anyBusy) return@OutlinedButton
                                                 if (tryOnRemaining <= 0) {
                                                     android.widget.Toast.makeText(ctx, "今日试穿次数已用完（每天 ${com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY} 次），明天再来吧", android.widget.Toast.LENGTH_LONG).show()
                                                     return@OutlinedButton
@@ -403,55 +405,53 @@ fun ScreenshotTryOnDialog(
                                                 if (items.isEmpty()) {
                                                     android.widget.Toast.makeText(ctx, "这套里没有可试穿的衣橱单品", android.widget.Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    vm.tryOnMatchedOutfit(o, items)
-                                                    android.widget.Toast.makeText(ctx, "正在生成模特试穿…（约 30 秒）", android.widget.Toast.LENGTH_SHORT).show()
+                                                    vm.tryOnMatchedOutfit(o, idx, items)
+                                                    android.widget.Toast.makeText(ctx, "正在生成第 ${idx + 1} 套的模特试穿…（约 30 秒）", android.widget.Toast.LENGTH_SHORT).show()
                                                 }
                                             },
-                                            enabled = !shotMatchedTryOnBusy,
+                                            enabled = !anyBusy && thisResult == null,
                                             modifier = Modifier.fillMaxWidth().height(32.dp),
                                             shape = RoundedCornerShape(8.dp),
                                             contentPadding = PaddingValues(vertical = 2.dp)
                                         ) {
-                                            if (shotMatchedTryOnBusy) {
+                                            if (thisBusy) {
                                                 CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = AccentTerracotta)
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("试穿生成中…", fontSize = 11.sp, color = AccentTerracotta)
+                                            } else if (thisResult != null) {
+                                                Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(13.dp), tint = AccentSage)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("已生成，点图查看", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentSage)
                                             } else {
                                                 Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(13.dp), tint = AccentTerracotta)
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("模特试穿", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
                                             }
                                         }
+                                        // 本套的试穿结果：直接显示在这一套卡片里（点图可放大）
+                                        if (thisResult != null) {
+                                            Spacer(Modifier.height(6.dp))
+                                            AsyncImage(
+                                                model = thisResult,
+                                                contentDescription = "第 ${idx + 1} 套的模特试穿",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(260.dp)
+                                                    .background(WarmBeige, RoundedCornerShape(10.dp))
+                                                    .clickable { previewPath = thisResult }
+                                            )
+                                            Text("第 ${idx + 1} 套试穿图 · 点图可放大", fontSize = 10.sp, color = TextSecondary)
+                                        }
+                                        if (thisError != null && !thisBusy) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(thisError, fontSize = 10.sp, color = DangerRed)
+                                        }
                                     }
                                 }
                             }
                         } else if (wardrobe.isNotEmpty()) {
                             Text("（暂无衣橱搭配推荐：衣橱里缺少可搭配的单品）", fontSize = 11.sp, color = TextSecondary)
-                        }
-                        // 推荐搭配的模特试穿：生成完成后直接展示，点图可放大
-                        if (shotMatchedTryOnBusy) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTerracotta)
-                                Spacer(Modifier.width(6.dp))
-                                Text("正在生成推荐搭配的模特试穿…（约 30 秒）", fontSize = 11.sp, color = TextSecondary)
-                            }
-                        }
-                        if (shotMatchedResult != null) {
-                            Text("✅ 推荐搭配试穿完成", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = SuccessGreen)
-                            AsyncImage(
-                                model = shotMatchedResult,
-                                contentDescription = "推荐搭配的模特试穿",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(320.dp)
-                                    .background(WarmCard, RoundedCornerShape(12.dp))
-                                    .clickable { previewPath = shotMatchedResult }
-                            )
-                            Text("点图可放大查看", fontSize = 10.sp, color = TextSecondary)
-                        }
-                        if (shotMatchedError != null && !shotMatchedTryOnBusy) {
-                            Text(shotMatchedError, fontSize = 11.sp, color = DangerRed)
                         }
                         // 试穿后询问：是否加入计划购买清单？（同一张试穿图只问一次，也可再次点按钮）
                         if (lastWishKey != tryOnResult) {

@@ -40,6 +40,8 @@ import com.mohuan.app.weather.WeatherInfo
 import com.mohuan.app.weather.WeatherService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1079,8 +1081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _screenshotTryOnResult.value = null
         _screenshotTryOnError.value = null
         _screenshotMatchedOutfits.value = emptyList()
-        _shotMatchedKey.value = null
-        _shotMatchedTryOnBusy.value = false
+        clearShotMatchedTryOn()
     }
 
     /**
@@ -1224,60 +1225,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ============ 截图推荐搭配的「模特试穿」 ============
-    // 复用主试穿状态流（tryOnGenerating/tryOnResults/tryOnError），由弹窗里展示结果
-    private val _shotMatchedTryOnBusy = MutableStateFlow(false)
-    val shotMatchedTryOnBusy: StateFlow<Boolean> = _shotMatchedTryOnBusy.asStateFlow()
-    /** 推荐搭配试穿的结果 key（同一时刻只有一套在生成） */
-    private val _shotMatchedKey = MutableStateFlow<String?>(null)
-    val shotMatchedKey: StateFlow<String?> = _shotMatchedKey.asStateFlow()
+    /**
+     * 每套推荐搭配的试穿状态：
+     * - busyIndex：正在生成的是第几套（-1 = 没有在生成）→ 只有被点的那一套按钮显示「生成中」
+     * - results：第几套 → 试穿图路径（每套各自保留，互不覆盖）
+     * - errors：第几套 → 失败原因
+     */
+    private val _shotMatchedBusyIndex = MutableStateFlow(-1)
+    val shotMatchedBusyIndex: StateFlow<Int> = _shotMatchedBusyIndex.asStateFlow()
+    private val _shotMatchedResults = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val shotMatchedResults: StateFlow<Map<Int, String>> = _shotMatchedResults.asStateFlow()
+    private val _shotMatchedErrors = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val shotMatchedErrors: StateFlow<Map<Int, String>> = _shotMatchedErrors.asStateFlow()
 
-    /** 对截图推荐搭配里的某套（衣橱单品）发起模特试穿，结果写入 tryOnResults[key] */
-    fun tryOnMatchedOutfit(outfit: Outfit, items: List<Pair<String, String>>): String {
+    /** 是否正在生成（任一推荐搭配在生成中） */
+    val shotMatchedTryOnBusy: StateFlow<Boolean> get() = _shotMatchedBusyIndex
+        .map { it >= 0 }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
+
+    /**
+     * 对截图推荐搭配里的第 [index] 套发起模特试穿：
+     * - 会把「截图款 + 该套的衣橱单品」一起送进试穿（之前只传衣橱单品，导致生成图里没有截图那件衣服）
+     * - 同一套已有结果 → 直接返回，不重复扣次数
+     * - 同一时刻只允许一套在生成（点别的套时提示稍候），不会三套同时开始、把次数扣光
+     */
+    fun tryOnMatchedOutfit(outfit: Outfit, index: Int = 0, items: List<Pair<String, String>>): String {
         val ctx = getApplication<Application>()
-        val key = "__shot_match_${System.currentTimeMillis()}"
+        // 已生成过：直接复用，不再消耗次数
+        _shotMatchedResults.value[index]?.let { return it }
+        if (_shotMatchedBusyIndex.value >= 0) return ""
         if (!ModelPhotoStore.hasModel(ctx)) {
-            setTryOnError(key, "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图")
-            _shotMatchedTryOnBusy.value = false
-            return key
+            _shotMatchedErrors.value = _shotMatchedErrors.value + (index to "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图")
+            return ""
         }
-        if (tryOnRemaining.value <= 0) {
-            setTryOnError(key, "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧")
-            _shotMatchedTryOnBusy.value = false
-            return key
+        if (TryOnQuota.remaining(ctx) <= 0) {
+            _shotMatchedErrors.value = _shotMatchedErrors.value + (index to "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧")
+            return ""
         }
-        if (_shotMatchedTryOnBusy.value) return _shotMatchedKey.value ?: key
-        _shotMatchedTryOnBusy.value = true
-        _shotMatchedKey.value = key
-        setTryOnError(key, null)
+
+        // 组装「截图款 + 衣橱单品」的参考图：截图里选中的衣物（负面 id）也要一起送去试穿
+        val shotSel = _screenshotItems.value
+        val shot = screenshotPath
+        val shotPairs = mutableListOf<Pair<String, String>>()
+        if (shotSel.isNotEmpty() && !shot.isNullOrBlank()) {
+            shotSel.take(2).forEachIndexed { i, si ->
+                val crop = runCatching { cropFromScreenshotBlocking(shot, si) }.getOrNull() ?: shot
+                shotPairs.add(crop to "${si.category}-${si.color}${si.name}（来自截图，**必须完整展示在最外层/画面主角**）")
+            }
+        }
+
+        _shotMatchedBusyIndex.value = index
+        _shotMatchedErrors.value = _shotMatchedErrors.value - index
+        val key = "__shot_match_${index}_${System.currentTimeMillis()}"
         viewModelScope.launch {
             try {
                 _tryOnRemaining.value = TryOnQuota.remaining(ctx)
                 val modelPath = ModelPhotoStore.getPath(ctx)
                 if (modelPath == null) {
-                    setTryOnError(key, "还没有设置模特照片，请先设置模特底图")
+                    _shotMatchedErrors.value = _shotMatchedErrors.value + (index to "还没有设置模特照片，请先设置模特底图")
                     return@launch
                 }
                 val saveDir = java.io.File(ctx.filesDir, "tryon_cache")
-                val result = tryOnGen.generate(
-                    modelPath = modelPath,
-                    items = items,
-                    saveDir = saveDir,
-                    cacheName = key
-                )
+                // 推荐这一套的衣橱单品 + 截图款一起试穿；
+                // 若截图款是上装（毛衣/卫衣等），本套里的衣橱外套要剔除，避免把截图这件盖住
+                val shotIsTop = shotSel.any {
+                    it.category == "上装" && !(it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲"))
+                }
+                val wardrobeForThis = if (shotIsTop) {
+                    items.filterNot { desc -> desc.second.contains("外套") }
+                } else items
+                val allItems = shotPairs + wardrobeForThis
+                val result = if (shotPairs.isNotEmpty()) {
+                    // 带截图款：用严格模式，确保截图那件衣服在最外层、不被衣橱外套盖住
+                    val descs = allItems.map { it.second }
+                    tryOnGen.generateWithPrompt(
+                        modelPath = modelPath,
+                        itemPaths = allItems.map { it.first },
+                        itemDescs = descs,
+                        saveDir = saveDir,
+                        cacheName = key,
+                        extraPrompt = "【本次试穿范围】把截图里的衣物（标记为「来自截图」的那一件）完整穿在最外层，其余为衣橱里搭配好的单品；" +
+                            "如果截图是毛衣/卫衣/针织衫/T恤等上装，**不要**在它外面再套外套或马甲，画面里不要出现外套。",
+                        strictSingleLayer = true
+                    )
+                } else {
+                    tryOnGen.generate(modelPath, items, saveDir, key)
+                }
                 if (result != null) {
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    _shotMatchedResults.value = _shotMatchedResults.value + (index to result)
                     _tryOnResults.value = _tryOnResults.value + (key to result)
                 } else {
-                    setTryOnError(key, tryOnGen.lastError ?: "试穿生成失败，请稍后重试")
+                    _shotMatchedErrors.value = _shotMatchedErrors.value + (index to (tryOnGen.lastError ?: "试穿生成失败，请稍后重试"))
                 }
             } catch (e: Exception) {
-                setTryOnError(key, "试穿生成失败：${e.message ?: "未知错误"}")
+                _shotMatchedErrors.value = _shotMatchedErrors.value + (index to ("试穿生成失败：${e.message ?: "未知错误"}"))
             } finally {
-                _shotMatchedTryOnBusy.value = false
+                _shotMatchedBusyIndex.value = -1
             }
         }
         return key
+    }
+
+    /** 换了新截图：清空上一张截图留下的推荐搭配试穿结果 */
+    fun clearShotMatchedResultsForNewShot() {
+        clearShotMatchedTryOn()
+    }
+
+    /** 清除某套推荐搭配的试穿结果（换截图时调用） */
+    private fun clearShotMatchedTryOn() {
+        _shotMatchedBusyIndex.value = -1
+        _shotMatchedResults.value = emptyMap()
+        _shotMatchedErrors.value = emptyMap()
     }
 
     /**
