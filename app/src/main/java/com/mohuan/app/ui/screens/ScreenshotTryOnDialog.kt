@@ -58,12 +58,14 @@ fun ScreenshotTryOnDialog(
     val matchedOutfits by vm.screenshotMatchedOutfits.collectAsState()
     // 推荐搭配的「模特试穿」状态（复用主试穿状态流）
     val shotMatchedTryOnBusy by vm.shotMatchedTryOnBusy.collectAsState()
+    val shotMatchedKey by vm.shotMatchedKey.collectAsState()
     val allTryOnResults by vm.tryOnResults.collectAsState()
     val allTryOnErrors by vm.tryOnError.collectAsState()
+    // 当前这次推荐搭配试穿的结果图 / 错误（key 来自 ViewModel）
+    val shotMatchedResult = shotMatchedKey?.let { allTryOnResults[it] }
+    val shotMatchedError = shotMatchedKey?.let { allTryOnErrors[it] }
 
     var picked by remember { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
-    // 点过「模特试穿」的推荐搭配：记录它的 key → 结果路径
-    var matchedTryOnKey by remember { mutableStateOf<String?>(null) }
     var lastWishKey by remember { mutableStateOf("") }
     var useWardrobe by remember { mutableStateOf(true) }
     var pickedWardrobeIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -391,7 +393,7 @@ fun ScreenshotTryOnDialog(
                                         Spacer(Modifier.height(6.dp))
                                         OutlinedButton(
                                             onClick = {
-                                                if (tryOnGenerating) return@OutlinedButton
+                                                if (shotMatchedTryOnBusy) return@OutlinedButton
                                                 if (tryOnRemaining <= 0) {
                                                     android.widget.Toast.makeText(ctx, "今日试穿次数已用完（每天 ${com.mohuan.app.ai.TryOnQuota.MAX_PER_DAY} 次），明天再来吧", android.widget.Toast.LENGTH_LONG).show()
                                                     return@OutlinedButton
@@ -405,20 +407,51 @@ fun ScreenshotTryOnDialog(
                                                     android.widget.Toast.makeText(ctx, "正在生成模特试穿…（约 30 秒）", android.widget.Toast.LENGTH_SHORT).show()
                                                 }
                                             },
-                                            enabled = !tryOnGenerating,
+                                            enabled = !shotMatchedTryOnBusy,
                                             modifier = Modifier.fillMaxWidth().height(32.dp),
                                             shape = RoundedCornerShape(8.dp),
                                             contentPadding = PaddingValues(vertical = 2.dp)
                                         ) {
-                                            Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(13.dp), tint = AccentTerracotta)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("模特试穿", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
+                                            if (shotMatchedTryOnBusy) {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = AccentTerracotta)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("试穿生成中…", fontSize = 11.sp, color = AccentTerracotta)
+                                            } else {
+                                                Icon(Icons.Filled.Checkroom, contentDescription = null, modifier = Modifier.size(13.dp), tint = AccentTerracotta)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("模特试穿", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta)
+                                            }
                                         }
                                     }
                                 }
                             }
                         } else if (wardrobe.isNotEmpty()) {
                             Text("（暂无衣橱搭配推荐：衣橱里缺少可搭配的单品）", fontSize = 11.sp, color = TextSecondary)
+                        }
+                        // 推荐搭配的模特试穿：生成完成后直接展示，点图可放大
+                        if (shotMatchedTryOnBusy) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTerracotta)
+                                Spacer(Modifier.width(6.dp))
+                                Text("正在生成推荐搭配的模特试穿…（约 30 秒）", fontSize = 11.sp, color = TextSecondary)
+                            }
+                        }
+                        if (shotMatchedResult != null) {
+                            Text("✅ 推荐搭配试穿完成", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = SuccessGreen)
+                            AsyncImage(
+                                model = shotMatchedResult,
+                                contentDescription = "推荐搭配的模特试穿",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(320.dp)
+                                    .background(WarmCard, RoundedCornerShape(12.dp))
+                                    .clickable { previewPath = shotMatchedResult }
+                            )
+                            Text("点图可放大查看", fontSize = 10.sp, color = TextSecondary)
+                        }
+                        if (shotMatchedError != null && !shotMatchedTryOnBusy) {
+                            Text(shotMatchedError, fontSize = 11.sp, color = DangerRed)
                         }
                         // 试穿后询问：是否加入计划购买清单？（同一张试穿图只问一次，也可再次点按钮）
                         if (lastWishKey != tryOnResult) {

@@ -1079,6 +1079,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _screenshotTryOnResult.value = null
         _screenshotTryOnError.value = null
         _screenshotMatchedOutfits.value = emptyList()
+        _shotMatchedKey.value = null
+        _shotMatchedTryOnBusy.value = false
     }
 
     /**
@@ -1225,24 +1227,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 复用主试穿状态流（tryOnGenerating/tryOnResults/tryOnError），由弹窗里展示结果
     private val _shotMatchedTryOnBusy = MutableStateFlow(false)
     val shotMatchedTryOnBusy: StateFlow<Boolean> = _shotMatchedTryOnBusy.asStateFlow()
+    /** 推荐搭配试穿的结果 key（同一时刻只有一套在生成） */
+    private val _shotMatchedKey = MutableStateFlow<String?>(null)
+    val shotMatchedKey: StateFlow<String?> = _shotMatchedKey.asStateFlow()
 
     /** 对截图推荐搭配里的某套（衣橱单品）发起模特试穿，结果写入 tryOnResults[key] */
-    fun tryOnMatchedOutfit(outfit: Outfit, items: List<Pair<String, String>>) {
+    fun tryOnMatchedOutfit(outfit: Outfit, items: List<Pair<String, String>>): String {
         val ctx = getApplication<Application>()
+        val key = "__shot_match_${System.currentTimeMillis()}"
         if (!ModelPhotoStore.hasModel(ctx)) {
-            setTryOnError("__shot_match__", "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图")
+            setTryOnError(key, "还没有设置模特照片，请先在「衣橱缺口页」设置模特底图")
             _shotMatchedTryOnBusy.value = false
-            return
+            return key
         }
         if (tryOnRemaining.value <= 0) {
-            setTryOnError("__shot_match__", "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧")
+            setTryOnError(key, "今日试穿次数已用完（每天 ${TryOnQuota.MAX_PER_DAY} 次），明天再来吧")
             _shotMatchedTryOnBusy.value = false
-            return
+            return key
         }
-        if (_shotMatchedTryOnBusy.value) return
+        if (_shotMatchedTryOnBusy.value) return _shotMatchedKey.value ?: key
         _shotMatchedTryOnBusy.value = true
-        val key = "__shot_match_${System.currentTimeMillis()}"
-        _shotMatchedTryOnBusy.value = true
+        _shotMatchedKey.value = key
+        setTryOnError(key, null)
         viewModelScope.launch {
             try {
                 _tryOnRemaining.value = TryOnQuota.remaining(ctx)
@@ -1271,6 +1277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _shotMatchedTryOnBusy.value = false
             }
         }
+        return key
     }
 
     /**
