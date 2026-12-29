@@ -5,9 +5,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mohuan.app.MohuanApp
 import com.mohuan.app.ai.ClothingRecognizer
+import com.mohuan.app.ai.HunyuanClient
 import com.mohuan.app.ai.HunyuanImageGen
 import com.mohuan.app.ai.HunyuanOutfitAi
 import com.mohuan.app.ai.HunyuanTryOn
+import com.mohuan.app.ai.ImageBase64
 import com.mohuan.app.ai.ModelPhotoStore
 import com.mohuan.app.ai.RecognizedClothing
 import com.mohuan.app.ai.ScreenshotItem
@@ -1155,18 +1157,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wardrobeDescs.add(describeWardrobeItemForTryOn(w))
                 }
                 val cacheName = "screenshot_${System.currentTimeMillis()}"
+                // 用视觉模型先精确描述这次要试穿的衣服（主色/辅色/花型/领型/袖口/下摆/材质），写进试穿指令里，
+                // 让生图模型照着复刻（之前只靠一块截图，花纹和配色容易走样）。
+                val preciseDesc = runCatching { describeScreenshotItemPrecisely(shot, selectedItems) }.getOrNull()
+                val preciseHint = if (preciseDesc.isNullOrBlank()) "" else {
+                    "\n【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。" +
+                        "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。"
+                }
                 // 试穿范围描述：整套 / 截图里的某几件
                 val names = selectedItems.joinToString("、") { it.name }
                 val tryModeDesc = when {
                     selectedItems.size >= 2 -> "截图是一整套，把截图里的「$names」整套穿到模特身上。"
                     else -> "只把截图里的这一件（$tryMode：$names）穿到模特身上，其他部位用衣橱配合衣物或保持模特底图穿搭。"
-                }
+                } + preciseHint
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
                 val result = if (crops.isNotEmpty() && crops.size == selectedItems.size) {
-                    // 用裁剪单品图（更聚焦）+ 衣橱配合
-                    val itemPaths = crops + wardrobePaths
-                    val itemDescs = selectedItems.mapIndexed { i, it ->
+                    // 用裁剪单品图（更聚焦）+ 衣橱配合；单件试穿时额外附上原始截图（信息最全，防止花纹走样）
+                    val shotAsRef = if (selectedItems.size == 1) listOf(shot) else emptyList()
+                    val itemPaths = shotAsRef + crops + wardrobePaths
+                    val extraShotDesc = if (shotAsRef.isNotEmpty()) listOf("上装-截图原图（同款衣服，花纹/配色以它为准）") else emptyList()
+                    val itemDescs = extraShotDesc + selectedItems.mapIndexed { i, it ->
                         val role = when (it.category) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
@@ -1425,6 +1436,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /**
+     * 用视觉模型把这次要试穿的截图衣物「精确描述」出来（主色+辅色/拼接色+花型+领型+袖口+下摆+材质），
+     * 写进试穿指令里让生图模型 1:1 复刻（之前只给一块裁剪图，花纹和配色容易走样）。
+     * 失败返回 null（不影响试穿主流程）。
+     */
+    private suspend fun describeScreenshotItemPrecisely(
+        screenshotPath: String,
+        selectedItems: List<ScreenshotItem>
+    ): String? {
+        val b64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90) ?: return null
+        val names = selectedItems.joinToString("、") { it.name }
+        val sys = "你是服装细节描述专家。请用中文简明、精确地描述图中这件衣服的视觉特征，只输出描述文字，不要多余解释。"
+        val user = "图中这件衣服（$names）请精确描述：\n" +
+            "1) 主色（具体到色相深浅，如浅卡其棕、浅驼色）\n" +
+            "2) 有几种颜色拼接？分别在哪里（领口/袖口/下摆/门襟/袖子上）？辅色是什么颜色？\n" +
+            "3) 花型/图案（如满印不规则几何印花的名称与颜色）\n" +
+            "4) 领型（V领/圆领/翻领…）、领口是否有拼色\n" +
+            "5) 材质与手感（针织/卫衣布/棉/化纤…）\n" +
+            "6) 版型（宽松/修身、长袖/短袖、有无拉链纽扣）\n" +
+            "最后请用一句话总结「这件衣服最关键、最不能变的 3 个特征」。"
+        return try {
+            com.mohuan.app.ai.HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** 把截图里的某个单品（坐标 0~1000）裁剪成独立图片，存到 filesDir/crops，失败返回 null */
     private suspend fun cropFromScreenshot(screenshotPath: String, item: ScreenshotItem): String? =
         withContext(Dispatchers.IO) {
@@ -1438,21 +1476,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val bottom = (item.bottom * h / 1000f).toInt().coerceIn(top + 1, h)
                 val cropW = (right - left).coerceAtLeast(1)
                 val cropH = (bottom - top).coerceAtLeast(1)
-                // 上装/下装这类「会被外套/马甲盖住」的类别，只裁中间主体区域：
-                // 避免把截图模特身上穿的其它衣物（马甲/外套/内搭）一起裁进来，导致模型把它们也复制到生成图里
-                val shrink = item.category == "上装" || item.category == "下装"
-                val useL: Int; val useT: Int; val useW: Int; val useH: Int
-                if (shrink) {
-                    val sx = (cropW * 0.18f).toInt()
-                    val sy = (cropH * 0.22f).toInt()
-                    useL = (left + sx).coerceIn(0, w - 1)
-                    useT = (top + sy).coerceIn(0, h - 1)
-                    useW = (cropW - sx * 2).coerceAtLeast(1).coerceAtMost(w - useL)
-                    useH = (cropH - sy * 2).coerceAtLeast(1).coerceAtMost(h - useT)
-                } else {
-                    useL = left; useT = top; useW = cropW; useH = cropH
-                }
-                val crop = android.graphics.Bitmap.createBitmap(bmp, useL, useT, useW, useH)
+                // 不再缩边裁剪：缩边会把衣服上的图案/花纹裁掉一部分，导致生成图花色走样
+                // （用户反馈：白底商品图被缩边后生成的花纹和颜色都不对）
+                val crop = android.graphics.Bitmap.createBitmap(bmp, left, top, cropW, cropH)
                 // 留白边：让单品图更好被模型识别（向外扩一点）
                 val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
                 outDir.mkdirs()
