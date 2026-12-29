@@ -65,6 +65,8 @@ fun OutfitScreen(
     // 主界面场景搜索输入框的本地文本
     var scenarioInput by remember { mutableStateOf("") }
     var showScreenshotDialog by remember { mutableStateOf(false) }
+    // 根据主页定位位置 + 气温 + 日期推断出的当前季节（选衣弹窗进入时自动定位到它）
+    val inferredSeasonTop by vm.inferredSeason.collectAsState()
     // 今天已经「今天穿这套」过的搭配衣物集合（用于置顶排序 + 卡片按钮状态）
     val wearRecordsTop by vm.wearRecords.collectAsState()
     val todayStrTop = remember {
@@ -105,6 +107,7 @@ fun OutfitScreen(
     if (showAnchorPicker) {
         AnchorPickerDialog(
             wardrobe = wardrobe,
+            inferredSeason = inferredSeasonTop,
             onSelect = { item ->
                 showAnchorPicker = false
                 vm.recommendForItem(item)
@@ -622,12 +625,14 @@ private fun AnchorPickerDialog(
     wardrobe: List<ClothingItem>,
     onSelect: (ClothingItem) -> Unit,
     onDismiss: () -> Unit,
-    onOpenScreenshot: () -> Unit = {}
+    onOpenScreenshot: () -> Unit = {},
+    // 进入时自动定位到的季节（按主页定位位置推断出来的当前季节）
+    inferredSeason: Season = Season.ALL_SEASON
 ) {
     // 顶部 Tab：0 = 从衣橱选衣服，1 = 截图试同款
     var tab by remember { mutableStateOf(0) }
-    // 当前筛选季节，null = 全部
-    var filterSeason by remember { mutableStateOf<Season?>(null) }
+    // 当前筛选季节：默认 = 根据主页定位位置推断出的当前季节（可手动改成 全部/春夏秋冬）
+    var filterSeason by remember { mutableStateOf<Season?>(inferredSeason.takeIf { it != Season.ALL_SEASON }) }
     // 搜索词：按 颜色 / 风格 / 细分 / 类别 过滤
     var query by remember { mutableStateOf("") }
 
