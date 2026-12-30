@@ -33,6 +33,7 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
     val diagnosis by vm.diagnosis.collectAsState()
     val busy by vm.diagnosisBusy.collectAsState()
     val error by vm.diagnosisError.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     // 三张卡片各自的弹窗
     var showSeasonSheet by remember { mutableStateOf(false) }
@@ -174,7 +175,6 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
             val saved = runCatching { com.mohuan.app.data.PhotoStore.saveImage(ctx, uri) }.getOrNull()
             if (!saved.isNullOrBlank()) vm.diagnoseSeason(saved)
         }
@@ -288,7 +288,6 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
             val saved = runCatching { com.mohuan.app.data.PhotoStore.saveImage(ctx, uri) }.getOrNull()
             if (!saved.isNullOrBlank()) {
                 vm.diagnoseFace(saved) { result ->
