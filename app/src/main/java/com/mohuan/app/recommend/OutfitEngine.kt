@@ -315,7 +315,7 @@ class OutfitEngine {
      * 由天气（气温）推断「当前属于哪个季节」，与衣橱界面「按气温+日期判断季节」保持一致。
      * 仅用于鞋子等需要按当季过滤的场景（今日推荐模式没有显式季节参数）。
      */
-    private fun inferSeasonFromWeather(weather: WeatherInfo): Season {
+    fun inferSeasonFromWeather(weather: WeatherInfo): Season {
         val t = weather.temperature
         val month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
         val dateSeason = when (month) {
@@ -347,7 +347,7 @@ class OutfitEngine {
      * @param temp 当前气温
      * @param season 当前季节（由气温/日期推断或用户所选）
      */
-    private fun shoeSeasonOk(shoe: ClothingItem, temp: Double, season: Season): Boolean {
+    fun shoeSeasonOk(shoe: ClothingItem, temp: Double, season: Season): Boolean {
         val seasons = shoe.season.split(",", "，").map { it.trim() }.filter { it.isNotBlank() }
         // 四季通用 / 无季节信息：允许（仅极端情况用 subtype 兜底）
         val allSeason = seasons.isEmpty() || seasons.any { it == Season.ALL_SEASON.label || it == "四季" }

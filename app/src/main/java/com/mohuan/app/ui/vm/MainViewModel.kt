@@ -1491,7 +1491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (picked.none { it.category == cat }) {
                 val cands = wardrobe.filter { it.category == cat && !it.excluded }
                 val seasonal = if (cat == "鞋子") {
-                    cands.filter { shoeSeasonOk(it, w.temperature, inferSeasonFromWeather(w)) }.ifEmpty { cands }
+                    cands.filter { outfitEngine.shoeSeasonOk(it, w.temperature, outfitEngine.inferSeasonFromWeather(w)) }.ifEmpty { cands }
                 } else cands
                 val best = seasonal.maxByOrNull { prefersNeutral(it) }
                 if (best != null) picked += best
