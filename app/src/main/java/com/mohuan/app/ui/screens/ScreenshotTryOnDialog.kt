@@ -74,6 +74,9 @@ fun ScreenshotTryOnDialog(
     var showScreenshotPreviewInDialog by remember { mutableStateOf<String?>(null) }
     var showResult by remember { mutableStateOf(false) }
 
+    // 弹窗打开后立即拉取相册（与「截图试同款」按钮合并，少一步操作）
+    var autoPickDone by remember { mutableStateOf(false) }
+
     // 保存截图到本地并识别（保存后 vm 内部用路径裁剪单品）
     val pickLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -84,6 +87,14 @@ fun ScreenshotTryOnDialog(
             lastWishKey = ""
             vm.clearShotMatchedResultsForNewShot()
             vm.recognizeScreenshot(uri)
+        }
+    }
+
+    // 弹窗打开后自动拉起相册选图（仅一次）：点「截图试同款」→ 自动弹相册，少一步
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!autoPickDone) {
+            autoPickDone = true
+            pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
     }
 
@@ -139,7 +150,7 @@ fun ScreenshotTryOnDialog(
                     ) {
                         Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (items.isEmpty() && !recognizing) "上传手机截图（商品页 / 穿搭图）" else "换一张截图", fontSize = 13.sp)
+                        Text(if (items.isEmpty() && !recognizing) "选择手机截图（商品页 / 穿搭图）" else "换一张截图", fontSize = 13.sp)
                     }
 
                     if (recognizing) {

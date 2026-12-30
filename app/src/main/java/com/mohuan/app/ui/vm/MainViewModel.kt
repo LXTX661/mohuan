@@ -1148,9 +1148,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedItems = selectedItems,
                     manualWardrobe = wardrobeItems
                 )
-                // 按截图衣物类型计算「试穿时该搭配的衣橱衣物」（毛衣不套外套、马甲要内搭在外）
-                // 试穿图的配合衣物：按截图衣物的类型规则决定「要穿在外面/里面什么」，避免把毛衣外套住
-                val tryOnWardrobeItems = pickTryOnCompanions(selectedItems, wardrobeItems.ifEmpty { autoMatch.topWardrobe.ifEmpty { autoMatch.outfits.firstOrNull()?.items?.filter { it.id > 0 } ?: emptyList() } })
+                // 按「截图衣物类型 + 当前天气 + 颜色协调」从衣橱里挑最合适的配合单品（不靠截图里配的裤子鞋子）
+                val tryOnWardrobeItems = chooseBestCompanions(
+                    selectedItems = selectedItems,
+                    manualWardrobe = wardrobeItems,
+                    w = _weather.value ?: WeatherInfo(
+                        cityName = "未知", weatherDesc = "—",
+                        temperature = 18.0, feelsLike = 18.0,
+                        tempMin = 15.0, tempMax = 22.0, humidity = 50,
+                        precipProbability = 0, weatherCode = 0
+                    ),
+                    wardrobe = _wardrobe.value.filter { !it.excluded }
+                ).ifEmpty {
+                    pickTryOnCompanions(selectedItems, autoMatch.topWardrobe.ifEmpty { autoMatch.outfits.firstOrNull()?.items?.filter { it.id > 0 } ?: emptyList() })
+                }
                 val finalWardrobeItems = tryOnWardrobeItems
                 val wardrobePaths = mutableListOf<String>()
                 val wardrobeDescs = mutableListOf<String>()
@@ -1162,7 +1173,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cacheName = "screenshot_${System.currentTimeMillis()}"
                 // 用视觉模型先精确描述这次要试穿的衣服（主色/辅色/花型/领型/袖口/下摆/材质），写进试穿指令里，
                 // 让生图模型照着复刻（之前只靠一块截图，花纹和配色容易走样）。
-                val preciseDesc = runCatching { describeScreenshotItemPrecisely(shot, selectedItems) }.getOrNull()
+                // 只描述「截图选中的那一件」：用裁剪图（避免整张截图里裤子和鞋也被描述进去、被复制进试穿图）
+                val descShotPath = selectedItems.firstOrNull()?.let { cropFromScreenshot(shot, it) } ?: shot
+                val preciseDesc = runCatching { describeScreenshotItemPrecisely(descShotPath, selectedItems) }.getOrNull()
                 val preciseHint = if (preciseDesc.isNullOrBlank()) "" else {
                     "\n【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。" +
                         "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。"
@@ -1176,11 +1189,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
                 val result = if (crops.isNotEmpty() && crops.size == selectedItems.size) {
-                    // 用裁剪单品图（更聚焦）+ 衣橱配合；单件试穿时额外附上原始截图（信息最全，防止花纹走样）
-                    val shotAsRef = if (selectedItems.size == 1) listOf(shot) else emptyList()
-                    val itemPaths = shotAsRef + crops + wardrobePaths
-                    val extraShotDesc = if (shotAsRef.isNotEmpty()) listOf("上装-截图原图（同款衣服，花纹/配色以它为准）") else emptyList()
-                    val itemDescs = extraShotDesc + selectedItems.mapIndexed { i, it ->
+                    // 只用裁剪出的「截图单品」图 + 衣橱配合图：不再附整张截图原图，
+                    // 否则模型会照抄截图里的裤子和鞋子（用户反馈：换不同上衣都配截图里那条裤子/鞋）
+                    val itemPaths = crops + wardrobePaths
+                    val itemDescs = selectedItems.mapIndexed { i, it ->
                         val role = when (it.category) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
@@ -1197,14 +1209,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         strictSingleLayer = true
                     )
                 } else {
-                    tryOnGen.generateFromScreenshot(
+                    // 裁剪失败时用原始截图作兜底，但同样走严格模式（只出现选中的截图件 + 衣橱单品）
+                    val rawItemDescs = (selectedItems.map { it ->
+                        val role = when (it.category) {
+                            "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
+                            "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
+                        }
+                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，位置：${it.positionLabel()}）"
+                    }) + wardrobeDescs
+                    tryOnGen.generateWithPrompt(
                         modelPath = modelPath,
-                        screenshotPath = shot,
-                        wardrobePaths = wardrobePaths,
-                        wardrobeDescs = wardrobeDescs,
+                        itemPaths = listOf(shot) + wardrobePaths,
+                        itemDescs = rawItemDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        tryModeDesc = tryModeDesc + outerHint
+                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint",
+                        strictSingleLayer = true
                     )
                 }
                 if (result != null) {
@@ -1411,6 +1431,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * 截图试穿时「从衣橱里挑最合适的搭配单品」：
+     * 把截图虚拟单品（id<0）当锚点交给搭配引擎，让引擎按「颜色协调 / 厚薄温度 / 风格 / 鞋季节」打分，
+     * 选出最适合的一整套（top/bottom/shoes/outer/inner/vest/acc），并**只取衣橱单品**（id>0）返回。
+     *
+     * 对截图是上装（毛衣/卫衣等）的情况，额外剔除外套/马甲（避免盖住截图上装），
+     * 保证试穿图里看到的就是「截图这件 + 衣橱里配的下装/鞋」。
+     */
+    private fun chooseBestCompanions(
+        selectedItems: List<ScreenshotItem>,
+        manualWardrobe: List<ClothingItem>,
+        w: WeatherInfo,
+        wardrobe: List<ClothingItem>
+    ): List<ClothingItem> {
+        // 手动指定优先（用户自己选的衣橱衣物）
+        if (manualWardrobe.isNotEmpty()) return manualWardrobe.filter { it.id > 0 }
+
+        // 把截图单品转成虚拟 ClothingItem（id 负数），作为「已有的一件」参与搭配
+        val shotVirtual = selectedItems.mapIndexed { i, s ->
+            ClothingItem(
+                id = -(1000L + i),
+                photoPath = "",
+                category = s.category.ifBlank { "上装" },
+                season = "四季通用",
+                subtype = s.subtype,
+                color = s.color,
+                thickness = "适中",
+                styleTags = "",
+                note = "来自截图",
+                aiRecognized = false
+            )
+        }
+
+        // 逐个截图单品作为锚点，交给搭配引擎生成完整搭配
+        val picked = mutableListOf<ClothingItem>()
+        for (anchor in shotVirtual) {
+            if (anchor.category == "配饰") continue
+            val outs = runCatching {
+                outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+            }.getOrDefault(emptyList())
+            val best = outs.firstOrNull() ?: continue
+            // 只保留衣橱单品（id>0），去掉截图虚拟单品
+            picked += best.items.filter { it.id > 0 }
+        }
+        // 取第一套（最优）的衣橱单品作为「最合适的一套」
+        val bestSet = picked.distinctBy { it.id }.take(4)
+
+        // 截图是上装（非马甲）：剔除外套/马甲，避免盖住截图上装
+        val shotIsTop = selectedItems.any {
+            it.category == "上装" && !(it.subtype.contains("马甲") || it.subtype.contains("背心") || it.subtype.contains("背心") || it.name.contains("马甲"))
+        }
+        return if (shotIsTop) {
+            bestSet.filterNot { it.category == "外套" || com.mohuan.app.recommend.Layering.isVest(it) }
+        } else bestSet
+    }
+
+    /**
      * 截图试穿的「衣橱自动补位」：
      * 截图里已有的类别（如上装/鞋子）不再重复补，缺失的类别（下装/外套/鞋子等）从衣橱里按当前天气挑最合适的；
      * 同时返回围绕「截图衣物 + 衣橱搭配」的几套推荐搭配（使用 outfitEngine 的规则打分）。
@@ -1515,7 +1591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val b64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90) ?: return null
         val names = selectedItems.joinToString("、") { it.name }
         val sys = "你是服装细节描述专家。请用中文简明、精确地描述图中这件衣服的视觉特征，只输出描述文字，不要多余解释。"
-        val user = "图中这件衣服（$names）请精确描述：\n" +
+        val user = "只针对图中的这一件衣服（$names）描述，**不要**描述其他衣物、裤子、鞋子或背景。请精确描述：\n" +
             "1) 主色（具体到色相深浅，如浅卡其棕、浅驼色）\n" +
             "2) 有几种颜色拼接？分别在哪里（领口/袖口/下摆/门襟/袖子上）？辅色是什么颜色？\n" +
             "3) 花型/图案（如满印不规则几何印花的名称与颜色）\n" +

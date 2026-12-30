@@ -708,7 +708,14 @@ private fun AnchorPickerDialog(
                                     if (tab == idx) AccentTerracotta else Color.Transparent,
                                     RoundedCornerShape(8.dp)
                                 )
-                                .clickable { tab = idx }
+                                .clickable {
+                                    if (idx == 1) {
+                                        // 点「截图试同款」= 直接打开相册选截图（一步到位，不需要再点中间按钮）
+                                        onOpenScreenshot()
+                                    } else {
+                                        tab = idx
+                                    }
+                                }
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -725,20 +732,10 @@ private fun AnchorPickerDialog(
         },
         text = {
             if (tab == 1) {
-                // 截图试同款：说明 + 入口按钮（点开专门的截图试同款弹窗）
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("上传手机截图（商品页 / 穿搭图），AI 识别图上的衣物，把同款穿到你自己身上，还能配衣橱里的衣服。", fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp)
-                    Button(
-                        onClick = onOpenScreenshot,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Filled.Screenshot, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("上传截图，开始试同款", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+                Text(
+                    "点上方「📷 截图试同款」直接选一张手机截图即可开始，AI 会识别图上的衣物并把它穿到你身上。",
+                    fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp
+                )
             } else if (wardrobe.isEmpty()) {
                 Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
             } else {
