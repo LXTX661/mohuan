@@ -12,8 +12,8 @@ import java.io.File
 /**
  * 个人形象诊断（本地分析）：
  *
- * 1. 色彩季型：拍一张肤色照 → 取画面中心区域像素 → 转 Lab（L*/a*/b*）
- *    → 亮度（浅/中/深）+ 色温（冷/暖，由 b* 与 a* 综合判断）+ 清/浊
+ * 1. 色彩季型：拍一张肤色照 → 取画面中心区域像素 → 转 Lab（L/a/b）
+ *    → 亮度（浅/中/深）+ 色温（冷/暖，由 b 与 a 综合判断）+ 清/浊
  *    → 组合成 12 季型中的一种，并给出适合/避免的颜色。
  * 2. 体型：身高体重 + 肩/腰/臀观感选择 → 5 种体型之一 + 穿法建议。
  * 3. 脸型：视觉模型识别（见 MainViewModel）或手动选择 → 6 种脸型之一 + 领型建议。
@@ -24,7 +24,7 @@ object ImageDiagnosis {
 
     // ============ 色彩季型 ============
 
-    /** 肤色的 Lab 读数（a*: 红绿轴，b*: 黄蓝轴，L*: 亮度） */
+    /** 肤色的 Lab 读数（a: 红绿轴，b: 黄蓝轴，L: 亮度） */
     data class SkinRead(val L: Float, val a: Float, val b: Float, val ok: Boolean)
 
     /** 12 季型 */
@@ -127,7 +127,7 @@ object ImageDiagnosis {
             read.L >= 50f -> "中"
             else -> "深"
         }
-        // 冷暖：b* 越大越黄（暖），a* 越大越红；用 hue 角粗略判断
+        // 冷暖：b 越大越黄（暖），a 越大越红；用 hue 角粗略判断
         val warm = read.b > 18f || (read.b > 12f && read.a > 10f)
         // 清/浊：灰调重（a、b 都偏低且差别小）→ 柔
         val soft = read.a < 11f && read.b < 16f
