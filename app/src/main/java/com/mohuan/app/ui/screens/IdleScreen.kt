@@ -160,7 +160,7 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit, onOpenCalendar: () -> Unit
                                 .background(AccentTerracotta.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(19.dp))
+                            Icon(Icons.Filled.DateRange, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(19.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {

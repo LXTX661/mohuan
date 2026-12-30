@@ -195,7 +195,7 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("选择肤色照片", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
@@ -315,7 +315,7 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.Face, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (busy) "识别中…" else "上传照片识别脸型", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }

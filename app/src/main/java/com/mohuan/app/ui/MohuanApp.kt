@@ -52,8 +52,8 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object WishList : Screen("wish_list", "计划购买清单", Icons.Filled.ShoppingBag)
     object TravelPlan : Screen("travel_plan", "出行规划", Icons.Filled.Luggage)
     object IdleStats : Screen("idle_stats", "闲置率统计", Icons.Filled.ShoppingBag)
-    object Profile : Screen("profile", "个人形象诊断", Icons.Filled.Face)
-    object Calendar : Screen("calendar", "穿着日历", Icons.Filled.CalendarMonth)
+    object Profile : Screen("profile", "个人形象诊断", Icons.Filled.AutoAwesome)
+    object Calendar : Screen("calendar", "穿着日历", Icons.Filled.DateRange)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
