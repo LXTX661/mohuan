@@ -708,14 +708,7 @@ private fun AnchorPickerDialog(
                                     if (tab == idx) AccentTerracotta else Color.Transparent,
                                     RoundedCornerShape(8.dp)
                                 )
-                                .clickable {
-                                    if (idx == 1) {
-                                        // 点「截图试同款」= 直接打开相册选截图（一步到位，不需要再点中间按钮）
-                                        onOpenScreenshot()
-                                    } else {
-                                        tab = idx
-                                    }
-                                }
+                                .clickable { tab = idx }
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -732,10 +725,23 @@ private fun AnchorPickerDialog(
         },
         text = {
             if (tab == 1) {
-                Text(
-                    "点上方「📷 截图试同款」直接选一张手机截图即可开始，AI 会识别图上的衣物并把它穿到你身上。",
-                    fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp
-                )
+                // 截图试同款：一个按钮，点击直接弹出手机相册选截图
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "上传一张手机截图（商品页 / 穿搭图），AI 会识别图上的衣物并把它穿到你身上，还能配衣橱里最合适的衣服和鞋子。",
+                        fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp
+                    )
+                    Button(
+                        onClick = onOpenScreenshot,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("从相册选择截图", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             } else if (wardrobe.isEmpty()) {
                 Text("衣橱还是空的，请先添加衣物", color = TextSecondary)
             } else {
