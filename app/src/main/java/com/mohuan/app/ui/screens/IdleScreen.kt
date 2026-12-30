@@ -27,7 +27,7 @@ import com.mohuan.app.ui.vm.MainViewModel
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun IdleScreen(vm: MainViewModel, onBack: () -> Unit, onOpenCalendar: () -> Unit = {}) {
     val wardrobe by vm.wardrobe.collectAsState()
     val records by vm.wearRecords.collectAsState()
     var showAllRecords by remember { mutableStateOf(false) }
@@ -58,6 +58,19 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
     val mostWorn = wardrobe.filter { (wearCounts[it.id] ?: 0) > 0 }
         .sortedByDescending { wearCounts[it.id] ?: 0 }
         .take(8)
+
+    // ===== 单次穿着成本（cost-per-wear）：只统计填了价格的衣物 =====
+    fun cpw(item: ClothingItem): Double? = vm.costPerWear(item, records)
+    val pricedItems = wardrobe.filter { it.price > 0 }
+    val pricedWithWear = pricedItems.filter { (wearCounts[it.id] ?: 0) > 0 }
+    val totalPrice = pricedItems.sumOf { it.price }
+    val totalWears = pricedWithWear.sumOf { (wearCounts[it.id] ?: 0).toDouble() }
+    val avgCpw = if (totalWears > 0) totalPrice / totalWears else 0.0
+    // 最划算：穿得多、单价低（这里按 cpw 升序）；至少穿过 1 次
+    val bestValue = pricedWithWear.map { it to (cpw(it) ?: 0.0) }.sortedBy { it.second }.take(5)
+    // 最不划算：单价高但穿得少（cpw 高），或买了没穿过
+    val worstValue = pricedWithWear.map { it to (cpw(it) ?: 0.0) }.sortedByDescending { it.second }.take(5)
+    val neverWornPriced = pricedItems.filter { (wearCounts[it.id] ?: 0) == 0 }
 
     Scaffold(
         topBar = {
@@ -127,6 +140,98 @@ fun IdleScreen(vm: MainViewModel, onBack: () -> Unit) {
                             fontSize = 11.sp, color = TextSecondary, lineHeight = 17.sp
                         )
                     }
+                }
+            }
+
+            // ===== 穿着日历入口 =====
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenCalendar),
+                    colors = CardDefaults.cardColors(containerColor = WarmCard),
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(AccentTerracotta.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = AccentTerracotta, modifier = Modifier.size(19.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("穿着日历", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                            Text("看哪一天穿了哪套，点日期展开", fontSize = 11.sp, color = TextSecondary)
+                        }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // ===== 单次穿着成本（cost-per-wear） =====
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = WarmCard),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("💰 单次穿着成本（cost-per-wear）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "单次成本 ＝ 价格 ÷ 穿着次数（穿得越多，单次越便宜）",
+                            fontSize = 11.sp, color = TextSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        if (pricedItems.isEmpty()) {
+                            Text(
+                                "还没有填价格的衣物。在衣橱里点开一件衣物 → 编辑 → 填「价格（元）」，这里就会自动算出每次穿它花多少钱。",
+                                fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp
+                            )
+                        } else {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    if (avgCpw > 0) "¥%.1f".format(avgCpw) else "—",
+                                    fontSize = 34.sp, fontWeight = FontWeight.Bold, color = AccentTerracotta
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text("平均单次穿着成本", fontSize = 12.sp, color = TextSecondary)
+                                    Text(
+                                        "已填价格 ${pricedItems.size} 件 · 总价 ¥%.0f · 共穿 $totalWears 次".format(totalPrice),
+                                        fontSize = 11.sp, color = TextPrimary
+                                    )
+                                }
+                            }
+                            if (neverWornPriced.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "⚠️ 有 ${neverWornPriced.size} 件填了价格却从没穿过（合计 ¥%.0f），不妨想想是不是该断舍离或多穿。".format(neverWornPriced.sumOf { it.price }),
+                                    fontSize = 11.sp, color = AccentOrange, lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 最划算 & 最不划算
+            if (bestValue.isNotEmpty()) {
+                item {
+                    Text("🏆 穿得最划算（单次成本最低）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                }
+                items(bestValue, key = { "cpw_best_${it.first.id}" }) { (item, c) ->
+                    CostPerWearRow(item, c, (wearCounts[item.id] ?: 0), AccentSage)
+                }
+                item {
+                    Text("💸 单次成本最高（穿得少/买得贵）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                }
+                items(worstValue, key = { "cpw_worst_${it.first.id}" }) { (item, c) ->
+                    CostPerWearRow(item, c, (wearCounts[item.id] ?: 0), AccentTerracotta)
                 }
             }
 
@@ -294,5 +399,51 @@ private fun daysBetween(dateStr: String, nowMs: Long): Int {
         ((nowMs - d.time) / (24 * 3600 * 1000L)).toInt().coerceAtLeast(0)
     } catch (e: Exception) {
         0
+    }
+}
+
+
+@Composable
+private fun CostPerWearRow(item: ClothingItem, cost: Double, wears: Int, color: androidx.compose.ui.graphics.Color) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = WarmCard),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(WarmBeige, RoundedCornerShape(10.dp))
+            ) {
+                AsyncImage(
+                    model = item.photoPath,
+                    contentDescription = item.category,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${item.category} · ${item.color}${item.subtype}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = TextPrimary,
+                    maxLines = 1
+                )
+                Text(
+                    "价格 ¥%.0f · 已穿 %d 次".format(item.price, wears),
+                    fontSize = 11.sp, color = TextSecondary
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("¥%.1f".format(cost), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = color)
+                Text("每次", fontSize = 10.sp, color = TextSecondary)
+            }
+        }
     }
 }

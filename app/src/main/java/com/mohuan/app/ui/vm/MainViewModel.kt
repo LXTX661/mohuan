@@ -31,6 +31,9 @@ import com.mohuan.app.travel.TripPref
 import com.mohuan.app.travel.SavedTravelPlanStore
 import com.mohuan.app.gap.GapAnalysis
 import com.mohuan.app.gap.GapEngine
+import com.mohuan.app.profile.ImageDiagnosis
+import com.mohuan.app.profile.ProfileBoost
+import org.json.JSONObject
 import com.mohuan.app.recommend.Outfit
 import com.mohuan.app.recommend.OutfitEngine
 import com.mohuan.app.recommend.OutfitRecommendation
@@ -239,6 +242,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val screenshotMatchedOutfits: StateFlow<List<Outfit>> = _screenshotMatchedOutfits.asStateFlow()
     private var screenshotPath: String? = null
 
+    // ============ 个人形象诊断 ============
+    private val _diagnosis = MutableStateFlow(ImageDiagnosis.Diagnosis())
+    val diagnosis: StateFlow<ImageDiagnosis.Diagnosis> = _diagnosis.asStateFlow()
+    private val _diagnosisBusy = MutableStateFlow(false)
+    val diagnosisBusy: StateFlow<Boolean> = _diagnosisBusy.asStateFlow()
+    private val _diagnosisError = MutableStateFlow<String?>(null)
+    val diagnosisError: StateFlow<String?> = _diagnosisError.asStateFlow()
+
     init {
         val app = application as MohuanApp
         repo = ClothingRepository(app.database.clothingDao())
@@ -255,6 +266,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshTryOnState()
         // 已登录但本地没有模特底图（换手机/重装）→ 后台从云端恢复
         restoreModelPhotoFromCloud()
+        // 加载本地保存的形象诊断结果
+        _diagnosis.value = ImageDiagnosis.load(application)
         // 注意：不再启动时自动同步云端，改为用户手动点「本地→云端」「云端→本地」按钮
     }
 
@@ -609,8 +622,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _userDataSyncing.value = true
             try {
-                // 1) 穿着记录
-                runCatching { cloud.userData.pushWearRecords(recordRepo.getAll()) }
+                // 1) 穿着记录 + 单件价格（价格随记录一起同步）
+                val priceMap = repo.getAll().mapNotNull { it -> if (it.price > 0) it.id to it.price else null }.toMap()
+                runCatching { cloud.userData.pushWearRecords(recordRepo.getAll(), priceMap) }
+                // 1.5) 形象诊断（色彩季型/体型/脸型）
+                runCatching { pushDiagnosisToCloud() }
                 // 2) 计划购买清单（含图片 base64）
                 val wishes = wishRepo.getAll()
                 val photoMap = HashMap<Long, String>()
@@ -635,6 +651,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!cloud.isLoggedIn) return
         viewModelScope.launch {
             try {
+                // 0) 单件价格（随穿着记录同步）：云端有 → 写回本地衣物价格
+                runCatching {
+                    val cloudPrices = cloud.userData.pullItemCosts()
+                    if (cloudPrices.isNotEmpty()) {
+                        for (item in repo.getAll()) {
+                            val cp = cloudPrices[item.id]
+                            if (cp != null && cp > 0 && (item.price <= 0.0 || item.price != cp)) {
+                                repo.update(item.copy(price = cp))
+                            }
+                        }
+                    }
+                }
+                // 0.5) 形象诊断（色彩季型/体型/脸型 + 肤色照）：本地没有时才用云端的
+                runCatching {
+                    if (!_diagnosis.value.any) {
+                        val pd = cloud.userData.pullDiagnosis()
+                        if (pd != null) {
+                            val d = ImageDiagnosis.fromJson(pd.first)
+                            if (d.any) {
+                                ImageDiagnosis.save(getApplication(), d)
+                                _diagnosis.value = d
+                                // 肤色照写回本地
+                                pd.second?.let { b64 ->
+                                    val path = CloudUserData.writeImageB64(getApplication(), b64, "skin")
+                                    if (path.isNotBlank()) {
+                                        val dir = java.io.File(getApplication<Application>().filesDir, "diagnosis_photos")
+                                        dir.mkdirs()
+                                        runCatching { java.io.File(path).copyTo(java.io.File(dir, "skin_restored.jpg"), true) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // 1) 穿着记录
                 val cloudRecords = runCatching { cloud.userData.pullWearRecords() }.getOrDefault(emptyList())
                 if (cloudRecords.isNotEmpty()) {
@@ -1070,6 +1120,165 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun cropPathFor(screenshotPath: String, item: ScreenshotItem?): String? {
         if (item == null || screenshotPath.isBlank()) return null
         return cropFromScreenshot(screenshotPath, item)
+    }
+
+    // ============ 个人形象诊断 ============
+
+    /** 刷新本地诊断（界面进入时也可直接 collect diagnosis） */
+    fun refreshDiagnosis() {
+        _diagnosis.value = ImageDiagnosis.load(getApplication())
+    }
+
+    /**
+     * 色彩季型诊断：分析一张肤色照片（前置摄像头拍的素颜照），本地算 Lab → 12 季型。
+     * @param path 照片本地路径
+     */
+    fun diagnoseSeason(path: String) {
+        viewModelScope.launch {
+            _diagnosisBusy.value = true
+            _diagnosisError.value = null
+            try {
+                val ctx = getApplication<Application>()
+                val saved = withContext(Dispatchers.IO) { ImageDiagnosis.savePhoto(ctx, path) }
+                val read = withContext(Dispatchers.IO) { ImageDiagnosis.analyzeSkin(saved.ifBlank { path }) }
+                if (!read.ok) {
+                    _diagnosisError.value = "没识别到合适的肤色区域，请换一张光线充足、脸部在画面中间的照片"
+                    return@launch
+                }
+                val season = ImageDiagnosis.classifySeason(read)
+                val cur = _diagnosis.value
+                val next = cur.copy(
+                    seasonType = season.label,
+                    skinL = read.L, skinA = read.a, skinB = read.b,
+                    updatedAt = System.currentTimeMillis()
+                )
+                saveDiagnosis(next)
+            } catch (e: Exception) {
+                _diagnosisError.value = "肤色分析失败：${e.message ?: "请重试"}"
+            } finally {
+                _diagnosisBusy.value = false
+            }
+        }
+    }
+
+    /** 身体数据诊断：身高体重 + 肩/腰/臀观感（-1 窄 / 0 相同 / 1 宽） */
+    fun diagnoseBody(heightCm: Int, weightKg: Int, shoulder: Int, waist: Int, hip: Int) {
+        val type = ImageDiagnosis.classifyBody(shoulder, waist, hip)
+        val next = _diagnosis.value.copy(
+            bodyType = type.label,
+            heightCm = heightCm,
+            weightKg = weightKg,
+            updatedAt = System.currentTimeMillis()
+        )
+        saveDiagnosis(next)
+    }
+
+    /** 脸型诊断：用视觉模型识别一张正面脸部照（失败返回 null，界面可让用户手动选） */
+    fun diagnoseFace(photoPath: String, onResult: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            _diagnosisBusy.value = true
+            _diagnosisError.value = null
+            try {
+                val b64 = ImageBase64.encode(photoPath, maxDim = 1024, quality = 88)
+                if (b64 == null) {
+                    _diagnosisError.value = "照片读取失败，请换一张"
+                    onResult(null)
+                    return@launch
+                }
+                val sys = "你是脸型分析专家。只输出一个词：鹅蛋脸、圆脸、方脸、长脸、心形脸、菱形脸 之一，不要解释。"
+                val user = "请判断这张正面照片的脸型，只回答上述六个词之一。"
+                val reply = runCatching { HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64) }
+                    .getOrNull() ?: ""
+                val matched = ImageDiagnosis.FaceShape.entries.firstOrNull { reply.contains(it.label) }
+                if (matched != null) {
+                    val next = _diagnosis.value.copy(
+                        faceShape = matched.label,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    saveDiagnosis(next)
+                    onResult(matched.label)
+                } else {
+                    // AI 没识别出来：返回 null，界面改为手动选择
+                    onResult(null)
+                }
+            } catch (e: Exception) {
+                onResult(null)
+            } finally {
+                _diagnosisBusy.value = false
+            }
+        }
+    }
+
+    /** 手动设置脸型（AI 识别失败/用户手动改） */
+    fun setFaceShape(label: String) {
+        saveDiagnosis(_diagnosis.value.copy(faceShape = label, updatedAt = System.currentTimeMillis()))
+    }
+
+    /** 手动设置季型/体型（可选，用户可自行覆盖） */
+    fun setSeasonType(label: String) {
+        saveDiagnosis(_diagnosis.value.copy(seasonType = label, updatedAt = System.currentTimeMillis()))
+    }
+
+    fun setBodyType(label: String) {
+        saveDiagnosis(_diagnosis.value.copy(bodyType = label, updatedAt = System.currentTimeMillis()))
+    }
+
+    /** 保存诊断到本地 + 推送云端（需登录；未登录静默跳过） */
+    private fun saveDiagnosis(next: ImageDiagnosis.Diagnosis) {
+        val ctx = getApplication<Application>()
+        ImageDiagnosis.save(ctx, next)
+        _diagnosis.value = next
+        pushDiagnosisToCloud()
+    }
+
+    /** 设置某件衣物的价格（元），用于单次穿着成本；0 = 清除 */
+    fun updateItemPrice(item: ClothingItem, price: Double) {
+        viewModelScope.launch {
+            val p = if (price > 0) price else 0.0
+            repo.update(item.copy(price = p, dirty = if (item.cloudId > 0) true else item.dirty))
+            // 价格同步云端（随穿着记录 JSON 的 itemCosts 一起）
+            pushUserDataToCloud()
+        }
+    }
+
+    /** 单件衣物的穿着次数 */
+    fun wearCountOf(itemId: Long, records: List<OutfitRecord>): Int {
+        return records.count { it.idList().contains(itemId) }
+    }
+
+    /** 单次穿着成本 cost-per-wear：价格 ÷ 穿着次数；未填价格或没穿过 → null */
+    fun costPerWear(item: ClothingItem, records: List<OutfitRecord>): Double? {
+        if (item.price <= 0.0) return null
+        val n = wearCountOf(item.id, records)
+        if (n <= 0) return null
+        return item.price / n
+    }
+
+    /** 清除全部诊断 */
+    fun clearDiagnosis() {
+        val ctx = getApplication<Application>()
+        ImageDiagnosis.clear(ctx)
+        _diagnosis.value = ImageDiagnosis.Diagnosis()
+        pushDiagnosisToCloud()
+    }
+
+    /** 上传形象诊断到云端（含肤色照） */
+    fun pushDiagnosisToCloud() {
+        if (!cloud.isLoggedIn) return
+        viewModelScope.launch {
+            try {
+                val d = _diagnosis.value
+                val json = ImageDiagnosis.toJson(d)
+                // 找最近的肤色照片一并上传（≤1 张）
+                val dir = java.io.File(getApplication<Application>().filesDir, "diagnosis_photos")
+                val latestPhoto = dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+                    ?.maxByOrNull { it.lastModified() }
+                val b64 = latestPhoto?.let { CloudUserData.readImageB64(it.absolutePath) }
+                cloud.userData.pushDiagnosis(json, b64)
+            } catch (e: Exception) {
+                // 静默失败，下次保存时再试
+            }
+        }
     }
 
     /** 清除截图试同款的状态（关闭弹窗/换一张） */
@@ -2100,7 +2309,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ap = _activeTravelPlan.value!!
             ruleResult.copy(tips = listOf("✈️ 正在执行「${ap.city}」出行计划：只推荐计划携带的衣物（${ap.planItemIds.size - ap.avoidedIds.size} 件）") + ruleResult.tips)
         } else ruleResult
-        _recommendation.value = withPlanTip
+        // 形象诊断（色彩季型/脸型/体型）对结果做保守加分（未诊断 = 原样返回）
+        val boosted = ProfileBoost.apply(withPlanTip, _diagnosis.value)
+        _recommendation.value = boosted
 
         // 2. 后台调用混元 AI 增强：成功后替换为 AI 优化过的结果，失败保持规则结果
         //    注意：shuffle（刷新一批）时不走 AI 增强，避免 AI 校验把随机结果拉回固定排序
@@ -2110,7 +2321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val enhanced = outfitAi.enhance(planWardrobe, w, ruleResult.outfits, targetSeason)
                 if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
-                    _recommendation.value = withPlanTip.copy(outfits = enhanced)
+                    _recommendation.value = ProfileBoost.apply(withPlanTip.copy(outfits = enhanced), _diagnosis.value)
                 }
             }
         }
@@ -2142,7 +2353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 outfitEngine.recommendForItem(anchor, all, fallback, shuffle)
             }
-            _anchorRecommendation.value = result
+            _anchorRecommendation.value = ProfileBoost.apply(result, _diagnosis.value)
         }
     }
 

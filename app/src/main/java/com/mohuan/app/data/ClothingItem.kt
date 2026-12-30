@@ -39,5 +39,7 @@ data class ClothingItem(
     /** 本地已修改、尚未同步到云端（已上传的衣物被编辑后置 true，单独/批量上传成功后置 false） */
     val dirty: Boolean = false,
     /** 「暂不推荐」：开启后穿搭推荐暂时不搭配这件衣物（衣橱里仍保留，随时可恢复） */
-    val excluded: Boolean = false
+    val excluded: Boolean = false,
+    /** 价格（元），用于计算单次穿着成本 cost-per-wear；0 表示未填写 */
+    val price: Double = 0.0
 )

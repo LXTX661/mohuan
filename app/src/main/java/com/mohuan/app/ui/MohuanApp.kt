@@ -52,6 +52,8 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object WishList : Screen("wish_list", "计划购买清单", Icons.Filled.ShoppingBag)
     object TravelPlan : Screen("travel_plan", "出行规划", Icons.Filled.Luggage)
     object IdleStats : Screen("idle_stats", "闲置率统计", Icons.Filled.ShoppingBag)
+    object Profile : Screen("profile", "个人形象诊断", Icons.Filled.Face)
+    object Calendar : Screen("calendar", "穿着日历", Icons.Filled.CalendarMonth)
 }
 
 private val bottomItems = listOf(Screen.Outfit, Screen.Wardrobe, Screen.Gap)
@@ -68,7 +70,8 @@ fun MohuanApp(
     val isDetail = currentRoute == Screen.Detail.route
     val isFullScreen = isDetail || currentRoute == Screen.Login.route ||
         currentRoute == Screen.ModelPhoto.route || currentRoute == Screen.WishList.route ||
-        currentRoute == Screen.TravelPlan.route || currentRoute == Screen.IdleStats.route
+        currentRoute == Screen.TravelPlan.route || currentRoute == Screen.IdleStats.route ||
+        currentRoute == Screen.Profile.route || currentRoute == Screen.Calendar.route
 
     // App 启动后后台静默刷新定位（发现位置变化自动更新天气，不打断用户）
     LaunchedEffect(Unit) {
@@ -151,7 +154,8 @@ fun MohuanApp(
                     onOpenModelSettings = { navController.navigate(Screen.ModelPhoto.route) },
                     onOpenWishList = { navController.navigate(Screen.WishList.route) },
                     onOpenTravelPlan = { navController.navigate(Screen.TravelPlan.route) },
-                    onOpenIdleStats = { navController.navigate(Screen.IdleStats.route) }
+                    onOpenIdleStats = { navController.navigate(Screen.IdleStats.route) },
+                    onOpenProfile = { navController.navigate(Screen.Profile.route) }
                 )
             }
             composable(Screen.WishList.route) {
@@ -168,6 +172,19 @@ fun MohuanApp(
             }
             composable(Screen.IdleStats.route) {
                 com.mohuan.app.ui.screens.IdleScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() },
+                    onOpenCalendar = { navController.navigate(Screen.Calendar.route) }
+                )
+            }
+            composable(Screen.Profile.route) {
+                com.mohuan.app.ui.screens.ProfileScreen(
+                    vm = vm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.Calendar.route) {
+                com.mohuan.app.ui.screens.CalendarScreen(
                     vm = vm,
                     onBack = { navController.popBackStack() }
                 )

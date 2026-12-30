@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.pager.HorizontalPager
@@ -200,6 +202,7 @@ private fun EditClothingScreen(
     var isWarm by remember { mutableStateOf(item.isWarm) }
     var isWaterproof by remember { mutableStateOf(item.isWaterproof) }
     var excluded by remember { mutableStateOf(item.excluded) }
+    var priceText by remember { mutableStateOf(if (item.price > 0) item.price.toInt().toString() else "") }
     var note by remember { mutableStateOf(item.note) }
     var selectedStyles by remember { mutableStateOf(item.styleTags.split(",").filter { it.isNotBlank() }.toSet()) }
 
@@ -422,6 +425,26 @@ private fun EditClothingScreen(
                 lineHeight = 16.sp
             )
 
+            // 价格（用于计算单次穿着成本 cost-per-wear；可不填）
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("价格（元）", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Spacer(Modifier.width(12.dp))
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { v -> priceText = v.filter { it.isDigit() || it == '.' } },
+                    singleLine = true,
+                    placeholder = { Text("可不填，用于算单次成本") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                "填了价格后，会在闲置率统计里计算「单次穿着成本 ＝ 价格 ÷ 穿着次数」",
+                fontSize = 11.sp,
+                color = TextSecondary,
+                lineHeight = 16.sp
+            )
+
             // 风格标签
             Column {
                 Text("风格（可多选）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
@@ -487,7 +510,9 @@ private fun EditClothingScreen(
                                 isWarm = isWarm,
                                 isWaterproof = isWaterproof,
                                 styleTags = selectedStyles.joinToString(","),
-                                note = note
+                                note = note,
+                                excluded = excluded,
+                                price = priceText.toDoubleOrNull() ?: 0.0
                             ),
                             withPhoto = photoChanged
                         )

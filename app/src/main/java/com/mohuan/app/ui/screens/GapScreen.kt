@@ -29,7 +29,8 @@ fun GapScreen(
     onOpenModelSettings: () -> Unit = {},
     onOpenWishList: () -> Unit = {},
     onOpenTravelPlan: () -> Unit = {},
-    onOpenIdleStats: () -> Unit = {}
+    onOpenIdleStats: () -> Unit = {},
+    onOpenProfile: () -> Unit = {}
 ) {
     val gap by vm.gap.collectAsState()
     val season by vm.currentSeason.collectAsState()
@@ -37,6 +38,7 @@ fun GapScreen(
     val hasModelPhoto by vm.hasModelPhoto.collectAsState()
     val wishList by vm.wishList.collectAsState()
     val wearRecords by vm.wearRecords.collectAsState()
+    val diagnosis by vm.diagnosis.collectAsState()
 
     LazyColumn(
         modifier = Modifier
@@ -129,6 +131,52 @@ fun GapScreen(
                     onClick = onOpenIdleStats,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // 个人形象诊断入口
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clickable(onClick = onOpenProfile),
+                colors = CardDefaults.cardColors(containerColor = WarmCard),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(AccentSage.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = AccentSage, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("个人形象诊断", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                        Text(
+                            when {
+                                diagnosis.any -> listOfNotNull(
+                                    diagnosis.seasonType.takeIf { it.isNotBlank() }?.let { "季型" },
+                                    diagnosis.bodyType.takeIf { it.isNotBlank() }?.let { "体型" },
+                                    diagnosis.faceShape.takeIf { it.isNotBlank() }?.let { "脸型" }
+                                ).joinToString(" · ") + " 已诊断"
+                                else -> "色彩季型 · 体型 · 脸型，让推荐更合你"
+                            },
+                            fontSize = 11.sp, color = TextSecondary, maxLines = 1
+                        )
+                    }
+                    Text("去诊断", fontSize = 11.sp, color = AccentTerracotta)
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                }
             }
         }
 

@@ -90,7 +90,7 @@ class CloudUserData(private val client: CloudClient) {
 
     // ============ 1. 穿着记录（闲置率） ============
 
-    suspend fun pushWearRecords(records: List<OutfitRecord>): Boolean {
+    suspend fun pushWearRecords(records: List<OutfitRecord>, itemCosts: Map<Long, Double> = emptyMap()): Boolean {
         if (client.accessToken.isNullOrBlank()) return false
         val arr = JSONArray()
         records.forEach { r ->
@@ -102,9 +102,13 @@ class CloudUserData(private val client: CloudClient) {
                 put("outfitName", r.outfitName)
             })
         }
+        // 单件成本（价格 map，随穿着记录一起同步，保证换手机/重装后价格也在；不依赖云端表是否加了 price 列）
+        val priceObj = JSONObject()
+        itemCosts.forEach { (id, price) -> priceObj.put(id.toString(), price) }
         val json = JSONObject().apply {
             put("version", 1)
             put("records", arr)
+            put("itemCosts", priceObj)
         }
         return uploadJson("wear_records", json)
     }
@@ -126,6 +130,21 @@ class CloudUserData(private val client: CloudClient) {
             )
         }
         return list
+    }
+
+    /** 读取云端同步的「单件价格」map（与穿着记录存在同一份 JSON 里） */
+    suspend fun pullItemCosts(): Map<Long, Double> {
+        val json = downloadJson("wear_records") ?: return emptyMap()
+        val o = json.optJSONObject("itemCosts") ?: return emptyMap()
+        val map = mutableMapOf<Long, Double>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val id = k.toLongOrNull() ?: continue
+            val v = o.optDouble(k, 0.0)
+            if (v > 0) map[id] = v
+        }
+        return map
     }
 
     // ============ 2. 计划购买清单 ============
@@ -231,6 +250,27 @@ class CloudUserData(private val client: CloudClient) {
             )
         }
         return list
+    }
+
+    // ============ 4. 个人形象诊断（色彩季型 / 体型 / 脸型） ============
+
+    /** 上传形象诊断（含肤色 Lab 读数、季型、体型、脸型；肤色照片以 base64 存，便于云端留档） */
+    suspend fun pushDiagnosis(diagnosisJson: JSONObject, photoB64: String?): Boolean {
+        if (client.accessToken.isNullOrBlank()) return false
+        val json = JSONObject().apply {
+            put("version", 1)
+            put("diagnosis", diagnosisJson)
+            if (photoB64 != null) put("skinPhotoB64", photoB64)
+        }
+        return uploadJson("diagnosis", json)
+    }
+
+    /** 拉取形象诊断（返回 diagnosis JSON 对象 + 肤色照片 base64，可能为 null） */
+    suspend fun pullDiagnosis(): Pair<JSONObject, String?>? {
+        val json = downloadJson("diagnosis") ?: return null
+        val d = json.optJSONObject("diagnosis") ?: return null
+        val photo = json.optString("skinPhotoB64", "").ifBlank { null }
+        return d to photo
     }
 
     // ============ 工具：本地图片转 base64 / 写回本地 ============

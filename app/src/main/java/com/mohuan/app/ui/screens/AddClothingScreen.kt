@@ -45,6 +45,7 @@ fun AddClothingScreen(
     var isWarm by remember { mutableStateOf(false) }
     var isWaterproof by remember { mutableStateOf(false) }
     var excluded by remember { mutableStateOf(false) }
+    var priceText by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var selectedStyles by remember { mutableStateOf(setOf<String>()) }
     var showCamera by remember { mutableStateOf(false) }
@@ -314,6 +315,19 @@ fun AddClothingScreen(
                 lineHeight = 16.sp
             )
 
+            // 价格（用于计算单次穿着成本；可不填）
+            OutlinedTextField(
+                value = priceText,
+                onValueChange = { v -> priceText = v.filter { it.isDigit() || it == '.' } },
+                label = { Text("价格（元，可不填）") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
             // 风格标签（预设多选）
             StyleTagsSelector(selectedStyles) { selectedStyles = it }
 
@@ -345,7 +359,8 @@ fun AddClothingScreen(
                             styleTags = selectedStyles.joinToString(","),
                             note = note,
                             aiRecognized = false,
-                            excluded = excluded
+                            excluded = excluded,
+                            price = priceText.toDoubleOrNull() ?: 0.0
                         )
                     ) { onBack() }
                 },
