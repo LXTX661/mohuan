@@ -173,6 +173,57 @@ object ImageDiagnosis {
         O_ROUND("O 圆润型", "腰腹较圆：选垂坠感面料、V 领开衫、直筒或微宽松版型，避免紧绷贴身款")
     }
 
+    /** 围度测量结果（cm），可选填；填得越多判断越准 */
+    data class Measurements(
+        val chest: Int = 0,
+        val waist: Int = 0,
+        val hip: Int = 0,
+        val shoulderWidth: Int = 0
+    ) {
+        val complete get() = chest > 0 && waist > 0 && hip > 0
+        val any get() = chest > 0 || waist > 0 || hip > 0 || shoulderWidth > 0
+    }
+
+    /**
+     * 用围度比例判体型（比观感三选更准）：
+     *  - 胸腰差大且腰臀比小 → X 沙漏
+     *  - 腰臀比 ≥ 0.85 或胸围腰围接近 → O 圆润
+     *  - 臀围 − 肩宽 ≥ 3 或 臀 > 胸 → A 梨形
+     *  - 肩宽 > 臀围+3 或 胸 > 臀+2 → V 倒三角
+     *  - 其余 → H 直筒
+     * @return 判出的体型；围度不全（胸/腰/臀缺任一项）返回 null，让调用方退回观感三选
+     */
+    fun classifyBodyByMeasure(m: Measurements): BodyType? {
+        if (!m.complete && !(m.waist > 0 && m.hip > 0 && m.chest > 0)) {
+            // 只有腰臀也可判断（胸缺时用腰臀比 + 肩宽）
+            if (m.waist <= 0 || m.hip <= 0) return null
+        }
+        val whr = if (m.hip > 0) m.waist.toFloat() / m.hip else 0f
+        val dropChest = m.chest - m.waist
+        val hipVsChest = m.hip - m.chest
+        // 1) 圆润
+        if (whr >= 0.86f && dropChest < 16) return BodyType.O_ROUND
+        // 2) 沙漏：腰明显细（胸腰差大、腰臀比小）
+        if (dropChest >= 16 && whr <= 0.80f) return BodyType.X_HOURGLASS
+        // 3) A 梨形：臀比胸大
+        if (hipVsChest >= 3 || (m.shoulderWidth > 0 && m.hip - m.shoulderWidth >= 3)) return BodyType.A_SHAPE
+        // 4) V 倒三角：胸比臀大 / 肩很宽
+        if (hipVsChest <= -3 || (m.shoulderWidth > 0 && m.shoulderWidth - m.hip >= 3)) return BodyType.V_SHAPE
+        // 5) H 直筒
+        return BodyType.H_STRAIGHT
+    }
+
+    /** 体型判断依据一句话（展示给用户看） */
+    fun bodyReason(m: Measurements): String {
+        val parts = mutableListOf<String>()
+        if (m.chest > 0 && m.waist > 0) parts.add("胸腰差 ${m.chest - m.waist}cm")
+        if (m.waist > 0 && m.hip > 0) parts.add("腰臀比 %.2f".format(m.waist.toFloat() / m.hip))
+        if (m.hip > 0 && m.chest > 0) parts.add("臀−胸 ${m.hip - m.chest}cm")
+        if (m.shoulderWidth > 0 && m.hip > 0) parts.add("肩宽−臀 ${m.shoulderWidth - m.hip}cm")
+        return parts.joinToString("，")
+    }
+
+    /** 观感三选（兜底）：-1/0/1 */
     fun classifyBody(shoulder: Int, waist: Int, hip: Int): BodyType {
         // shoulder/waist/hip 取值 -1/0/1 表示「比对方窄/相同/宽」
         return when {
@@ -219,6 +270,11 @@ object ImageDiagnosis {
         val bodyType: String = "",
         val heightCm: Int = 0,
         val weightKg: Int = 0,
+        /** 围度（cm）：胸围 / 腰围 / 臀围 / 肩宽，0 表示未填 */
+        val chestCm: Int = 0,
+        val waistCm: Int = 0,
+        val hipCm: Int = 0,
+        val shoulderCm: Int = 0,
         val faceShape: String = "",
         val updatedAt: Long = 0
     ) {
@@ -227,9 +283,24 @@ object ImageDiagnosis {
         val hasFace get() = faceShape.isNotBlank()
         val any get() = hasSeason || hasBody || hasFace
 
+        val measurements get() = Measurements(chestCm, waistCm, hipCm, shoulderCm)
+
         fun season(): SeasonType? = SeasonType.entries.firstOrNull { it.label == seasonType }
         fun body(): BodyType? = BodyType.entries.firstOrNull { it.label == bodyType }
         fun face(): FaceShape? = FaceShape.entries.firstOrNull { it.label == faceShape }
+
+        /** 给 AI 增强用的「个人档案」文字描述（不包含敏感原始照片，只给结论） */
+        fun profileText(): String {
+            val parts = mutableListOf<String>()
+            season()?.let { parts.add("色彩季型=${it.label}（适合：${it.suited.take(4).joinToString("、")}；避免：${it.avoid.take(3).joinToString("、")}）") }
+            body()?.let {
+                val measure = if (measurements.any) "；围度：${bodyReason(measurements)}" else ""
+                parts.add("体型=${it.label}${measure}（建议：${it.advice}）")
+            }
+            face()?.let { parts.add("脸型=${it.label}（领型建议：${it.advice}）") }
+            if (heightCm > 0 || weightKg > 0) parts.add("身高=${heightCm}cm 体重=${weightKg}kg")
+            return parts.joinToString("；")
+        }
     }
 
     private const val PREF = "image_diagnosis"
@@ -249,6 +320,10 @@ object ImageDiagnosis {
                 bodyType = o.optString("bodyType", ""),
                 heightCm = o.optInt("heightCm", 0),
                 weightKg = o.optInt("weightKg", 0),
+                chestCm = o.optInt("chestCm", 0),
+                waistCm = o.optInt("waistCm", 0),
+                hipCm = o.optInt("hipCm", 0),
+                shoulderCm = o.optInt("shoulderCm", 0),
                 faceShape = o.optString("faceShape", ""),
                 updatedAt = o.optLong("updatedAt", 0)
             )
@@ -264,6 +339,10 @@ object ImageDiagnosis {
             put("bodyType", d.bodyType)
             put("heightCm", d.heightCm)
             put("weightKg", d.weightKg)
+            put("chestCm", d.chestCm)
+            put("waistCm", d.waistCm)
+            put("hipCm", d.hipCm)
+            put("shoulderCm", d.shoulderCm)
             put("faceShape", d.faceShape)
             put("updatedAt", d.updatedAt)
         }
@@ -282,6 +361,10 @@ object ImageDiagnosis {
         put("bodyType", d.bodyType)
         put("heightCm", d.heightCm)
         put("weightKg", d.weightKg)
+        put("chestCm", d.chestCm)
+        put("waistCm", d.waistCm)
+        put("hipCm", d.hipCm)
+        put("shoulderCm", d.shoulderCm)
         put("faceShape", d.faceShape)
         put("updatedAt", d.updatedAt)
     }
@@ -294,6 +377,10 @@ object ImageDiagnosis {
         bodyType = o.optString("bodyType", ""),
         heightCm = o.optInt("heightCm", 0),
         weightKg = o.optInt("weightKg", 0),
+        chestCm = o.optInt("chestCm", 0),
+        waistCm = o.optInt("waistCm", 0),
+        hipCm = o.optInt("hipCm", 0),
+        shoulderCm = o.optInt("shoulderCm", 0),
         faceShape = o.optString("faceShape", ""),
         updatedAt = o.optLong("updatedAt", 0)
     )

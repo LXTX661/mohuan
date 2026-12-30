@@ -1017,7 +1017,9 @@ interface OutfitAi {
         wardrobe: List<ClothingItem>,
         weather: WeatherInfo,
         candidates: List<Outfit>,
-        season: Season? = null
+        season: Season? = null,
+        /** 个人形象诊断描述（色彩季型/体型/脸型），为空则不做个人化重排 */
+        profileText: String = ""
     ): List<Outfit>
 
     /**

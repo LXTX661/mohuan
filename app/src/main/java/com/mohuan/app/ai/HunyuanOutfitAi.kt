@@ -61,7 +61,8 @@ class HunyuanOutfitAi : OutfitAi {
         wardrobe: List<ClothingItem>,
         weather: WeatherInfo,
         candidates: List<Outfit>,
-        season: Season?
+        season: Season?,
+        profileText: String
     ): List<Outfit> {
         if (candidates.isEmpty()) return candidates
 
@@ -75,7 +76,7 @@ class HunyuanOutfitAi : OutfitAi {
             }
         }
 
-        val userPrompt = buildPrompt(wardrobe, weather, candidates, season, imageIndex)
+        val userPrompt = buildPrompt(wardrobe, weather, candidates, season, imageIndex, profileText)
 
         // 2. 有图就走多模态，没图（图片都编码失败）退回纯文本
         val reply = if (images.isNotEmpty()) {
@@ -221,7 +222,8 @@ class HunyuanOutfitAi : OutfitAi {
         weather: WeatherInfo,
         candidates: List<Outfit>,
         season: Season?,
-        imageIndex: Map<Long, Int>
+        imageIndex: Map<Long, Int>,
+        profileText: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("【当前天气】\n")
@@ -229,6 +231,10 @@ class HunyuanOutfitAi : OutfitAi {
         sb.append("当前气温 ${weather.temperature.toInt()}℃，体感 ${weather.feelsLike.toInt()}℃，")
         sb.append("今日 ${weather.tempMin.toInt()}~${weather.tempMax.toInt()}℃，湿度 ${weather.humidity}%，")
         sb.append("降水概率 ${weather.precipProbability}%。\n")
+        if (profileText.isNotBlank()) {
+            sb.append("【用户个人形象档案】（重排时请结合它：适合的颜色/领型/版型排前面，明显不适合的排后面，并在 reason 里说明「适合你的季型/体型」）\n")
+            sb.append(profileText).append("\n\n")
+        }
         if (season != null) {
             sb.append("【本次推荐的目标季节】${season.label}：只应推荐适合${season.label}的搭配，明显不属于该季节（如夏季出现羽绒服/毛衣/厚裤）的搭配要判 valid=false。\n\n")
         } else {

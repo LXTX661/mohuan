@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -118,10 +120,16 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
             ProfileSectionCard(
                 index = "2",
                 title = "体型",
-                subtitle = "填身高体重 + 肩腰臀观感",
+                subtitle = "填胸围/腰围/臀围/肩宽（或观感三选）",
                 done = diagnosis.hasBody,
                 resultText = diagnosis.bodyType,
-                doneHint = if (diagnosis.heightCm > 0) "身高 ${diagnosis.heightCm}cm · 体重 ${diagnosis.weightKg}kg" else "",
+                doneHint = buildString {
+                    if (diagnosis.heightCm > 0) append("身高 ${diagnosis.heightCm}cm · 体重 ${diagnosis.weightKg}kg")
+                    if (diagnosis.measurements.any) {
+                        if (isNotEmpty()) append(" · ")
+                        append(ImageDiagnosis.bodyReason(diagnosis.measurements))
+                    }
+                },
                 onClick = { showBodySheet = true }
             )
         }
@@ -229,48 +237,73 @@ fun ProfileScreen(vm: MainViewModel, onBack: () -> Unit) {
         )
     }
 
-    // ===== 体型弹窗 =====
+    // ===== 体型弹窗：围度优先，观感三选兜底 =====
     if (showBodySheet) {
         var heightText by remember { mutableStateOf(if (diagnosis.heightCm > 0) diagnosis.heightCm.toString() else "") }
         var weightText by remember { mutableStateOf(if (diagnosis.weightKg > 0) diagnosis.weightKg.toString() else "") }
+        var chestText by remember { mutableStateOf(if (diagnosis.chestCm > 0) diagnosis.chestCm.toString() else "") }
+        var waistText by remember { mutableStateOf(if (diagnosis.waistCm > 0) diagnosis.waistCm.toString() else "") }
+        var hipText by remember { mutableStateOf(if (diagnosis.hipCm > 0) diagnosis.hipCm.toString() else "") }
+        var shoulderWText by remember { mutableStateOf(if (diagnosis.shoulderCm > 0) diagnosis.shoulderCm.toString() else "") }
         var shoulder by remember { mutableStateOf(0) }
-        var waist by remember { mutableStateOf(0) }
-        var hip by remember { mutableStateOf(0) }
+        var waistSense by remember { mutableStateOf(0) }
+        var hipSense by remember { mutableStateOf(0) }
+        val m = ImageDiagnosis.Measurements(
+            chestText.toIntOrNull() ?: 0,
+            waistText.toIntOrNull() ?: 0,
+            hipText.toIntOrNull() ?: 0,
+            shoulderWText.toIntOrNull() ?: 0
+        )
+        val measuredType = ImageDiagnosis.classifyBodyByMeasure(m)
         AlertDialog(
             onDismissRequest = { showBodySheet = false },
             title = { Text("体型诊断") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = heightText,
-                            onValueChange = { v -> heightText = v.filter { it.isDigit() } },
-                            label = { Text("身高 cm") },
-                            singleLine = true,
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = weightText,
-                            onValueChange = { v -> weightText = v.filter { it.isDigit() } },
-                            label = { Text("体重 kg") },
-                            singleLine = true,
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text("① 填围度（cm，推荐）：填了胸/腰/臀/肩宽会自动判断体型", fontSize = 11.sp, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NumField("胸围", chestText, Modifier.weight(1f)) { chestText = it }
+                        NumField("腰围", waistText, Modifier.weight(1f)) { waistText = it }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NumField("臀围", hipText, Modifier.weight(1f)) { hipText = it }
+                        NumField("肩宽", shoulderWText, Modifier.weight(1f)) { shoulderWText = it }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NumField("身高", heightText, Modifier.weight(1f)) { heightText = it }
+                        NumField("体重", weightText, Modifier.weight(1f)) { weightText = it }
+                    }
+                    if (measuredType != null) {
+                        Text(
+                            "按围度判断：${measuredType.label}（${ImageDiagnosis.bodyReason(m)}）",
+                            fontSize = 12.sp, color = AccentSage, fontWeight = FontWeight.Bold
+                        )
+                    } else if (m.any) {
+                        Text("围度还没填完整（胸/腰/臀都要有），或改用下面的观感选择", fontSize = 11.sp, color = TextSecondary)
+                    }
+                    Text("② 没量过围度？用观感选（兜底）", fontSize = 11.sp, color = TextSecondary)
                     TriChoice("肩膀 vs 臀部", shoulder) { shoulder = it }
-                    TriChoice("腰部是否明显收窄", waist) { waist = it }
-                    TriChoice("臀部 vs 肩膀", hip) { hip = it }
-                    Text("观感按最接近的一项选即可：-1 / 0 / +1", fontSize = 10.sp, color = TextSecondary)
+                    TriChoice("腰部是否明显收窄", waistSense) { waistSense = it }
+                    TriChoice("臀部 vs 肩膀", hipSense) { hipSense = it }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val h = heightText.toIntOrNull() ?: 0
-                        val w = weightText.toIntOrNull() ?: 0
-                        vm.diagnoseBody(h, w, shoulder, waist, hip)
+                        vm.diagnoseBody(
+                            heightCm = heightText.toIntOrNull() ?: 0,
+                            weightKg = weightText.toIntOrNull() ?: 0,
+                            chestCm = chestText.toIntOrNull() ?: 0,
+                            waistCm = waistText.toIntOrNull() ?: 0,
+                            hipCm = hipText.toIntOrNull() ?: 0,
+                            shoulderCm = shoulderWText.toIntOrNull() ?: 0,
+                            shoulder = shoulder,
+                            waistSense = waistSense,
+                            hipSense = hipSense
+                        )
                         showBodySheet = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
@@ -438,6 +471,20 @@ private fun colorToCompose(name: String): Color {
         n.contains("驼") || n.contains("杏") || n.contains("卡其") || n.contains("米") || n.contains("燕麦") -> Color(0xFFC8A97E)
         else -> Color(0xFFB9B2A6)
     }
+}
+
+@Composable
+private fun NumField(label: String, value: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { v -> onChange(v.filter { it.isDigit() }) },
+        label = { Text(label, fontSize = 11.sp) },
+        singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+        ),
+        modifier = modifier
+    )
 }
 
 @Composable

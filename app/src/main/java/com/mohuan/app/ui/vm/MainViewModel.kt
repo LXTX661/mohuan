@@ -1161,16 +1161,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 身体数据诊断：身高体重 + 肩/腰/臀观感（-1 窄 / 0 相同 / 1 宽） */
-    fun diagnoseBody(heightCm: Int, weightKg: Int, shoulder: Int, waist: Int, hip: Int) {
-        val type = ImageDiagnosis.classifyBody(shoulder, waist, hip)
+    /**
+     * 身体数据诊断（新版）：
+     * - 优先用围度（胸围/腰围/臀围/肩宽）自动判体型；
+     * - 围度没填或不够时，退回「肩/腰/臀观感三选」判型；
+     * - 身高体重可选。
+     */
+    fun diagnoseBody(
+        heightCm: Int,
+        weightKg: Int,
+        chestCm: Int,
+        waistCm: Int,
+        hipCm: Int,
+        shoulderCm: Int,
+        shoulder: Int = 0,
+        waistSense: Int = 0,
+        hipSense: Int = 0
+    ) {
+        val m = ImageDiagnosis.Measurements(chestCm, waistCm, hipCm, shoulderCm)
+        val type = ImageDiagnosis.classifyBodyByMeasure(m)
+            ?: ImageDiagnosis.classifyBody(shoulder, waistSense, hipSense)
         val next = _diagnosis.value.copy(
             bodyType = type.label,
             heightCm = heightCm,
             weightKg = weightKg,
+            chestCm = chestCm,
+            waistCm = waistCm,
+            hipCm = hipCm,
+            shoulderCm = shoulderCm,
             updatedAt = System.currentTimeMillis()
         )
         saveDiagnosis(next)
+    }
+
+    /** 兼容旧版三选调用（无围度） */
+    fun diagnoseBody(heightCm: Int, weightKg: Int, shoulder: Int, waist: Int, hip: Int) {
+        diagnoseBody(heightCm, weightKg, 0, 0, 0, 0, shoulder, waist, hip)
     }
 
     /** 脸型诊断：用视觉模型识别一张正面脸部照（失败返回 null，界面可让用户手动选） */
@@ -2319,7 +2345,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!shuffle && ruleResult.outfits.isNotEmpty()) {
             val targetSeason = if (_isTodayRecommend.value) null else _currentSeason.value
             viewModelScope.launch {
-                val enhanced = outfitAi.enhance(planWardrobe, w, ruleResult.outfits, targetSeason)
+                // 把个人形象诊断（季型/体型/脸型）一起交给 AI 重排，让它按「适合你的」来排序
+                val profileText = _diagnosis.value.profileText()
+                val enhanced = outfitAi.enhance(planWardrobe, w, ruleResult.outfits, targetSeason, profileText)
                 if (enhanced.isNotEmpty() && enhanced != ruleResult.outfits) {
                     _recommendation.value = ProfileBoost.apply(withPlanTip.copy(outfits = enhanced), _diagnosis.value)
                 }
