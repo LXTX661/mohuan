@@ -1197,7 +1197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
                         }
-                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，位置：${it.positionLabel()}）"
+                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，只裁剪了中间主体区域，不含截图里的裤子和鞋，位置：${it.positionLabel()}）"
                     } + wardrobeDescs
                     tryOnGen.generateWithPrompt(
                         modelPath = modelPath,
@@ -1474,6 +1474,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 只保留衣橱单品（id>0），去掉截图虚拟单品
             picked += best.items.filter { it.id > 0 }
         }
+        // 兜底：若某类没被搭配引擎选中（衣橱里该类只有一件且与锚点同色、或季节全不匹配），
+        // 直接按天气挑该类衣橱里最合适的一件，保证「下装 + 鞋」一定来自衣橱
+        val needCats = selectedItems.map { it.category }.toSet()
+        val anchorColor = selectedItems.firstOrNull()?.color ?: ""
+        fun prefersNeutral(item: ClothingItem): Int {
+            val c = item.color
+            val neutral = listOf("黑", "白", "灰", "米", "卡其", "杏", "驼", "棕", "牛仔", "深蓝")
+            var sc = 0
+            if (neutral.any { c.contains(it) }) sc += 2
+            if (c.isNotBlank() && c == anchorColor) sc -= 1
+            return sc
+        }
+        for (cat in listOf("下装", "鞋子")) {
+            if (cat in needCats) continue
+            if (picked.none { it.category == cat }) {
+                val cands = wardrobe.filter { it.category == cat && !it.excluded }
+                val seasonal = if (cat == "鞋子") {
+                    cands.filter { shoeSeasonOk(it, w.temperature, inferSeasonFromWeather(w)) }.ifEmpty { cands }
+                } else cands
+                val best = seasonal.maxByOrNull { prefersNeutral(it) }
+                if (best != null) picked += best
+            }
+        }
         // 取第一套（最优）的衣橱单品作为「最合适的一套」
         val bestSet = picked.distinctBy { it.id }.take(4)
 
@@ -1619,10 +1642,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val bottom = (item.bottom * h / 1000f).toInt().coerceIn(top + 1, h)
                 val cropW = (right - left).coerceAtLeast(1)
                 val cropH = (bottom - top).coerceAtLeast(1)
-                // 不再缩边裁剪：缩边会把衣服上的图案/花纹裁掉一部分，导致生成图花色走样
-                // （用户反馈：白底商品图被缩边后生成的花纹和颜色都不对）
-                val crop = android.graphics.Bitmap.createBitmap(bmp, left, top, cropW, cropH)
-                // 留白边：让单品图更好被模型识别（向外扩一点）
+                // 上装/下装这类「穿在模特身上、周围可能有其它衣物」的类别：
+                // 只取中间主体区域（左右各收 32%、上下各收 20%），避免把截图里模特的裤子和鞋一起裁进来
+                // （用户反馈：换不同上衣试穿，配的总是截图里那条裤子和鞋）。其余类别按识别框完整裁剪。
+                val shrink = item.category == "上装" || item.category == "下装"
+                val sx = if (shrink) (cropW * 0.32f).toInt() else 0
+                val sy = if (shrink) (cropH * 0.20f).toInt() else 0
+                val useL = (left + sx).coerceIn(0, w - 1)
+                val useT = (top + sy).coerceIn(0, h - 1)
+                val useW = (cropW - sx * 2).coerceAtLeast(1).coerceAtMost(w - useL)
+                val useH = (cropH - sy * 2).coerceAtLeast(1).coerceAtMost(h - useT)
+                val crop = android.graphics.Bitmap.createBitmap(bmp, useL, useT, useW, useH)
                 val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
                 outDir.mkdirs()
                 val outFile = java.io.File(outDir, "crop_${System.currentTimeMillis()}_${item.left}.jpg")
