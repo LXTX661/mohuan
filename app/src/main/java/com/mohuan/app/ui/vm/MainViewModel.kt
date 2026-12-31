@@ -502,6 +502,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     // 成功后扣次数 + 记缓存
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    pushTryOnQuotaToCloud()
                     _tryOnResults.value = _tryOnResults.value + (cacheName to result)
                     onResult(true, result)
                 } else {
@@ -557,6 +558,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (result != null) {
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    pushTryOnQuotaToCloud()
                     _tryOnResults.value = _tryOnResults.value + (cacheName to result)
                     // 清理旧的缓存文件（避免 tryon_cache 越积越多）
                     runCatching {
@@ -600,8 +602,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cloud.clearSession()
                 _isLoggedIn.value = false
             } else {
-                // 已登录且有效：从云端恢复「穿着记录 / 计划购买清单 / 出行计划」（重装/换手机后自动找回）
+                // 已登录且有效：从云端恢复「穿着记录 / 计划购买清单 / 出行计划 / 形象诊断」（重装/换手机后自动找回）
                 restoreUserDataFromCloud()
+                // 合并当日已用试穿次数（防卸载重装后从 10 重新计）
+                mergeTryOnQuotaFromCloud()
             }
             _loginVerified.value = true
         }
@@ -1307,6 +1311,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 上传当日已用试穿次数到云端（防卸载重装后重置） */
+    fun pushTryOnQuotaToCloud() {
+        if (!cloud.isLoggedIn) return
+        viewModelScope.launch {
+            try {
+                val snap = TryOnQuota.snapshot(getApplication()) ?: return@launch
+                val ok = cloud.userData.pushTryOnQuota(snap.first, snap.second)
+                if (ok) TryOnQuota.clearPending(getApplication())
+            } catch (e: Exception) {
+                // 静默：下次再传
+            }
+        }
+    }
+
+    /** 从云端合并当日已用试穿次数（启动/登录后调用） */
+    private fun mergeTryOnQuotaFromCloud() {
+        if (!cloud.isLoggedIn) return
+        viewModelScope.launch {
+            try {
+                val remote = cloud.userData.pullTryOnQuota() ?: return@launch
+                TryOnQuota.mergeFromCloud(getApplication(), remote.first, remote.second)
+                _tryOnRemaining.value = TryOnQuota.remaining(getApplication())
+            } catch (e: Exception) {
+                // 静默
+            }
+        }
+    }
+
     /** 清除截图试同款的状态（关闭弹窗/换一张） */
     fun clearScreenshotState() {
         screenshotPath = null
@@ -1431,9 +1463,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val preciseDesc = runCatching { describeScreenshotItemPrecisely(descShotPath, selectedItems) }
                     .getOrNull()
                     ?.takeIf { it.length >= 12 }
+                // 用视觉描述判断「是否纯色」：描述里没有拼接/拼色/撞色/袖子条纹 → 纯色衣服
+                val descSaysMultiColor = preciseDesc?.contains("拼接") == true || preciseDesc?.contains("拼色") == true ||
+                    preciseDesc?.contains("撞色") == true || preciseDesc?.contains("袖子条纹") == true
                 val preciseHint = if (preciseDesc.isNullOrBlank() || preciseDesc.length < 12) "" else {
                     "\n【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。" +
-                        "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。"
+                        "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。" +
+                        // 实测（2026-12-31）：生图模型特别爱给「深色纯色卫衣」加灰肩/白袖条等拼接
+                        // （用户反馈：深蓝纯色卫衣被生成成灰肩+白袖条+黑袖子的拼色款）。
+                        // 当视觉描述确认是纯色时，必须明确告诉它「没有拼接」。
+                        if (!descSaysMultiColor) {
+                            "\n【纯色衣服 · 不要自己加拼接】这件衣服是**纯色**的（没有拼色/撞色/袖条/袖口异色）：" +
+                                "衣身、袖子、领口、袖口、下摆都是同一种颜色；**不要**加灰色肩部、**不要**加白色袖条、**不要**加黑色袖子、" +
+                                "**不要**在袖子或肩膀上画任何拼接色块，只保留原图里真实存在的印花/logo/口袋等细节。"
+                        } else ""
                 }
                 // 试穿范围描述：整套 / 截图里的某几件
                 val names = selectedItems.joinToString("、") { it.name }
@@ -1444,11 +1487,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 原图细节强制说明：拼色/袖子条纹/logo 这类「看起来不像整件衣服」的特征，
                 // 如果不说，生图模型会把原图简化成纯色（用户反馈：EA7 卫衣的白袖子、黑色袖子、胸口 EA7 标全丢了）
                 val detailHint = "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图上的所有细节都要原样搬到试穿图上：" +
-                    "拼色色块的位置和颜色（例如「肩部灰色、胸口黑色、袖子白色条纹、袖口黑色」）、袖子上的条纹/文字/Logo、胸口的品牌 Logo、" +
-                    "拉链、抽绳、口袋位置，颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色，**不要**去掉任何拼色或 logo，**不要**改成别的款式。" +
+                    "原图有拼色拼接（色块位置、颜色、面积）就保留原样的拼接，有袖子条纹/文字/Logo、胸口品牌 Logo、拉链、抽绳、口袋就原样保留，" +
+                    "颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色（如果原图本来有拼色），**不要**去掉任何本来有的拼色或 logo，**不要**改成别的款式；" +
+                    // 注意：之前的版本在这里「举例」了「肩部灰色、胸口黑色、袖子白色条纹、袖口黑色」，
+                    // 结果生图模型把例子当成了要画的样式 —— 纯色深蓝卫衣被画成了灰肩+白袖条+黑袖子。
+                    // 所以这里不再举任何具体颜色组合的例子。
+                    "**如果原图是纯色，就不要自己加任何拼接色块**。" +
                     // 白色/浅色衣服：拍照时衣服边缘常有阴影，生图模型会把阴影画成黑色边/黑色袖口（用户反馈白色卫衣袖子变黑）
-                    "\n【浅色衣服的阴影不要画成深色】如果原图是白色/浅色的衣服，衣服边缘、袖子内侧、袖口处的暗灰色只是拍摄阴影，不是拼接颜色；" +
-                    "试穿图里这些部位必须保持和衣身同样的浅色，**不要**画成黑色边条、黑色袖口或深色拼接；除非视觉描述里明确写了「拼色/黑色袖口/黑色袖子」，否则一律按纯色处理。"
+                    // 注意：这里一律用「肯定句」写（否定句无效是实测结论）
+                    "\n【浅色衣服的阴影】原图是白色/浅色的衣服时：衣身、袖子、袖口、下摆**全部是同一个浅色**（白色就全是白色）；" +
+                    "拍照时边缘的暗灰色只是阴影，试穿图里这些部位**照旧是浅色**。只有视觉描述里明确写了「拼色/黑色袖口/黑色袖子」才按那种颜色画。"
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
                 // 调试：把最终参考图数量和描述打进 logcat（用户可反馈）
@@ -1503,6 +1551,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (result != null) {
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    pushTryOnQuotaToCloud()
                     _screenshotTryOnResult.value = result
                     // 试穿成功后：给「截图里的衣物 + 衣橱里搭配好的单品」生成几套推荐搭配展示
                     _screenshotMatchedOutfits.value = autoMatch.outfits
@@ -1616,6 +1665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (result != null) {
                     TryOnQuota.consume(ctx)
                     _tryOnRemaining.value = TryOnQuota.remaining(ctx)
+                    pushTryOnQuotaToCloud()
                     _shotMatchedResults.value = _shotMatchedResults.value + (index to result)
                     _tryOnResults.value = _tryOnResults.value + (key to result)
                 } else {
@@ -2285,7 +2335,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onResult(true, null)
                 // 登录成功：云端有模特底图时自动恢复到本地（换手机/重装不用重新上传）
                 restoreModelPhotoFromCloud()
-                // 登录成功后不再自动同步衣物，由用户手动点按钮决定同步方向
+                // 登录成功：从云端恢复「穿着记录 / 计划购买清单 / 出行计划 / 形象诊断 / 价格」
+                // （重装/换手机后登录账号即可找回，之前只在启动校验里调用、登录后没调，导致清单和诊断丢失）
+                restoreUserDataFromCloud()
+                // 合并当日已用试穿次数（防卸载重装后重置）
+                mergeTryOnQuotaFromCloud()
             } else {
                 onResult(false, "验证码错误或已过期，请重试")
             }

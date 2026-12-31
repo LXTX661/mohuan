@@ -190,7 +190,10 @@ class HunyuanTryOn {
                     append("图3~图${b64s.size + 1} 是衣橱里要配合搭配的衣物：${wardrobeDescs.joinToString("；")}。")
                 }
             }
-            val basePrompt = buildScreenshotStrictPrompt(refs, b64s.size)
+            // 也用新的替换式指令（肯定句），并传入衣橱描述
+            val newPants = wardrobeDescs.firstOrNull { it.startsWith("下装") }?.substringAfter("-")?.substringBefore("（来自衣橱）") ?: ""
+            val newShoes = wardrobeDescs.firstOrNull { it.startsWith("鞋子") }?.substringAfter("-")?.substringBefore("（来自衣橱）") ?: ""
+            val basePrompt = buildScreenshotReplacePrompt("", newPants, newShoes, refs, b64s.size)
             val prompt = basePrompt + "【本次试穿范围】$tryModeDesc"
             composeTryOn(modelB64, b64s, prompt, cacheFile)
         } catch (e: Exception) {
@@ -245,19 +248,26 @@ class HunyuanTryOn {
         itemDesc: String,
         extraImageCount: Int
     ): String {
-        val base = buildScreenshotStrictPrompt(itemDesc, extraImageCount)
-        val oldDesc = if (modelOutfit.isNotBlank()) "图1模特原本穿的是「${modelOutfit}」。" else "图1模特原本穿了一条灰色运动裤和一双白色运动鞋。"
+        val oldDesc = if (modelOutfit.isNotBlank()) modelOutfit else "灰色运动裤、白色运动鞋"
         val sb = StringBuilder()
-        sb.append(base)
-        sb.append("【把裤子和鞋子换掉 · 最重要的一件事】").append(oldDesc)
+        // 1) 基础描述：短、肯定句为主（长段落里否定句太多会把模型带偏）
+        sb.append("这是一张真实照片：图1是站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景）。")
+        sb.append("请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。")
+        sb.append("画面里出现的衣物就是这些（图2~图${extraImageCount + 1}提供的）+ 模特本人的脸和手。")
+        // 2) 核心：把底图旧衣服逐件换成新的（肯定句）
+        sb.append("【最重要：把图1的旧衣服换成新的】图1模特原本穿的是「${oldDesc}」。")
         if (newPants.isNotBlank()) {
-            sb.append("请把图1模特身上的裤子**换成**「${newPants}」（就是后面参考图里标注「来自衣橱 · 下装」的那一张，裤子的颜色、裤型、长度、材质都以它为准）。")
+            sb.append("请把图1模特的裤子**换成**【${newPants}】（就是参考图里标注「来自衣橱 · 下装」的那张，颜色/裤型/长度/材质以它为准）。")
         }
         if (newShoes.isNotBlank()) {
-            sb.append("请把图1模特脚上的鞋子**换成**「${newShoes}」（就是后面参考图里标注「来自衣橱 · 鞋子」的那一张，鞋子的颜色、款式以它为准）。")
+            sb.append("请把图1模特的鞋子**换成**【${newShoes}】（就是参考图里标注「来自衣橱 · 鞋子」的那张，颜色/款式以它为准）。")
         }
-        sb.append("**画面上不要再出现灰色运动裤和白运动鞋**——它们已经被上面的新裤子、新鞋替换掉了。")
-        sb.append("如果参考图里另有下装/鞋子，也按它的样子画。")
+        sb.append("换完之后，图1原来的${oldDesc}就全部被新衣物替换掉了；画面里的裤子/鞋子按上面新换的颜色和款式画。")
+        // 3) 主角规则（肯定句）
+        sb.append("截图里的这件衣服完整穿在最外层，衣领、袖子、衣身、图案、颜色都完整可见。")
+        // 4) 复刻细节
+        sb.append("衣物的颜色（主色/辅色/拼接色）、花型图案、领型、袖口下摆的罗纹、材质、Logo 都和原参考图一致；原图是什么颜色就画什么颜色。")
+        sb.append("【画面质感】写实商业摄影，自然光线，布料有真实纹理，超高清晰度，细节锐利。")
         return sb.toString()
     }
 

@@ -27,19 +27,40 @@ class CloudUserData(private val client: CloudClient) {
         return "users/$uid/wardrobe/$name"
     }
 
-    /** 上传一个 JSON 对象（新增时用新文件名，避免 409 已存在） */
+    /**
+     * 上传一个 JSON 对象。
+     * 云存储不支持覆盖同名对象（同名会 409 STORAGE_KEY_ALREADY_EXISTS）：
+     * - 用「内容 hash + 时间戳」做文件名，保证每次上传都是新对象；
+     * - 若仍撞到 409，换一个带随机后缀的文件名重试（最多 3 次）；
+     * - 成功后**只清理其它旧文件**（排除刚上传的这份），避免把刚传上去的删掉。
+     */
     private suspend fun uploadJson(name: String, json: JSONObject): Boolean {
         if (client.accessToken.isNullOrBlank()) return false
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
         val hash = bytes.size.toString(16) + "_" + (bytes.contentHashCode().toLong() and 0xFFFFFFFFL).toString(16)
-        // 云存储不支持覆盖同名对象 → 每次用带内容 hash 的新文件名；旧文件清理时按前缀删
-        val fileName = "$name.${hash}.json"
-        val path = CloudConfig.STORAGE_PATH + "/object/runtime/" + dataKey(fileName)
-        val resp = client.postRaw(path, "application/json", bytes)
-        if (!resp.isSuccess) return false
-        // 清理同前缀旧文件（尽力，失败不影响本次）
-        runCatching { deleteOldByName(name) }
+        var fileName = "$name.${hash}.json"
+        var resp: CloudClient.CloudResponse? = null
+        for (attempt in 0 until 3) {
+            val path = CloudConfig.STORAGE_PATH + "/object/runtime/" + dataKey(fileName)
+            resp = client.postRaw(path, "application/json", bytes)
+            if (resp.isSuccess) break
+            // 409 已存在 → 换一个带随机后缀的新文件名
+            fileName = "$name.${hash}_${System.currentTimeMillis()}_$attempt.json"
+        }
+        if (resp == null || !resp.isSuccess) return false
+        // 清理同前缀旧文件，但保留刚上传的这一份（避免误删）
+        runCatching { deleteOldByNameExcept(name, fileName) }
         return true
+    }
+
+    /** 删除同前缀旧文件，排除 keepFileName */
+    private suspend fun deleteOldByNameExcept(name: String, keepFileName: String) {
+        val uid = client.userId ?: return
+        val keys = listKeys(uid, "$name.")
+        for (k in keys) {
+            if (k.endsWith("/$keepFileName")) continue
+            client.delete(CloudConfig.STORAGE_PATH + "/object/$k", withAuth = true)
+        }
     }
 
     /** 删除同前缀旧文件（$name.*.json 或 $name.json） */
@@ -73,13 +94,21 @@ class CloudUserData(private val client: CloudClient) {
         return result
     }
 
-    /** 下载 JSON（按名称前缀找最新一份） */
+    /**
+     * 下载 JSON（按名称前缀找最新一份）。
+     * 文件名里带「内容 hash + 时间戳」，这里按文件名里的时间戳降序取最新（没有时间戳的旧格式排最后）。
+     */
     private suspend fun downloadJson(name: String): JSONObject? {
         if (client.accessToken.isNullOrBlank()) return null
         val uid = client.userId ?: return null
         val keys = listKeys(uid, "$name.")
         if (keys.isEmpty()) return null
-        for (k in keys) {
+        // 排序：文件名中 "_{13位时间戳}_{attempt}" 的取最大值
+        val tsOf = { k: String ->
+            Regex("\\.([0-9a-f]+)_(\\d{10,13})_(\\d+)\\.json$").find(k)?.groupValues?.get(2)?.toLongOrNull() ?: 0L
+        }
+        val sorted = keys.sortedByDescending { tsOf(it) }
+        for (k in sorted) {
             val bytes = client.getBytes(CloudConfig.STORAGE_PATH + "/object/$k", withAuth = true) ?: continue
             if (bytes.isEmpty()) continue
             val text = String(bytes, Charsets.UTF_8)
@@ -271,6 +300,28 @@ class CloudUserData(private val client: CloudClient) {
         val d = json.optJSONObject("diagnosis") ?: return null
         val photo = json.optString("skinPhotoB64", "").ifBlank { null }
         return d to photo
+    }
+
+    // ============ 5. 每日试穿次数（防卸载重装重置） ============
+
+    /** 上传当日已用次数：{"date":"2026-12-31","count":3} */
+    suspend fun pushTryOnQuota(date: String, count: Int): Boolean {
+        if (client.accessToken.isNullOrBlank()) return false
+        val json = JSONObject().apply {
+            put("version", 1)
+            put("date", date)
+            put("count", count)
+        }
+        return uploadJson("tryon_quota", json)
+    }
+
+    /** 拉取云端当日已用次数（date, count）；没有返回 null */
+    suspend fun pullTryOnQuota(): Pair<String, Int>? {
+        val json = downloadJson("tryon_quota") ?: return null
+        val date = json.optString("date", "")
+        val count = json.optInt("count", 0)
+        if (date.isBlank() || count <= 0) return null
+        return date to count
     }
 
     // ============ 工具：本地图片转 base64 / 写回本地 ============
