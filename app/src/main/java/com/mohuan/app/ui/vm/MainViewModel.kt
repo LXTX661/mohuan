@@ -1402,12 +1402,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 截图衣物「是否要完整展示在最外层」的说明（毛衣不套外套、马甲穿最外）
             val outerHint = buildString {
                 if (selectedItems.any { it.category == "上装" && !it.subtype.contains("马甲") && !it.subtype.contains("背心") && !it.name.contains("马甲") }) {
-                    append("【重要】截图里的上装（毛衣/卫衣/针织衫/T恤等）必须完整穿在最外层，**不要**给它套外套、**不要**套马甲；画面中不要出现外套或马甲，保证上装的款式和颜色被完整看到。")
+                    append("截图里的上装完整穿在最外层，不套外套或马甲。")
                 }
                 if (selectedItems.any { it.category == "上装" && (it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲")) }) {
-                    append("【重要】截图里的马甲必须穿在最外层：马甲里面配着一件衣橱里的内搭（领口/袖口露出），马甲外面**不要**再穿外套。")
+                    append("截图里的马甲穿在最外层，里面配一件衣橱里的内搭。")
                 }
-                append("【严禁额外衣物】画面里只允许出现：截图选中的衣物 + 下面列出的衣橱单品。截图模特身上其它没选中的衣物（马甲/外套/内搭）一律不要出现。")
+                append("画面里只出现截图选中的衣物和衣橱搭配的单品。")
             }
             try {
                 val saveDir = java.io.File(ctx.filesDir, "screenshot_tryon")
@@ -1463,40 +1463,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val preciseDesc = runCatching { describeScreenshotItemPrecisely(descShotPath, selectedItems) }
                     .getOrNull()
                     ?.takeIf { it.length >= 12 }
-                // 用视觉描述判断「是否纯色」：描述里没有拼接/拼色/撞色/袖子条纹 → 纯色衣服
-                val descSaysMultiColor = preciseDesc?.contains("拼接") == true || preciseDesc?.contains("拼色") == true ||
-                    preciseDesc?.contains("撞色") == true || preciseDesc?.contains("袖子条纹") == true
                 val preciseHint = if (preciseDesc.isNullOrBlank() || preciseDesc.length < 12) "" else {
-                    "\n【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。" +
-                        "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。" +
-                        // 实测（2026-12-31）：生图模型特别爱给「深色纯色卫衣」加灰肩/白袖条等拼接
-                        // （用户反馈：深蓝纯色卫衣被生成成灰肩+白袖条+黑袖子的拼色款）。
-                        // 当视觉描述确认是纯色时，必须明确告诉它「没有拼接」。
-                        if (!descSaysMultiColor) {
-                            "\n【纯色衣服 · 不要自己加拼接】这件衣服是**纯色**的（没有拼色/撞色/袖条/袖口异色）：" +
-                                "衣身、袖子、领口、袖口、下摆都是同一种颜色；**不要**加灰色肩部、**不要**加白色袖条、**不要**加黑色袖子、" +
-                                "**不要**在袖子或肩膀上画任何拼接色块，只保留原图里真实存在的印花/logo/口袋等细节。"
-                        } else ""
+                    "【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致。"
                 }
                 // 试穿范围描述：整套 / 截图里的某几件
                 val names = selectedItems.joinToString("、") { it.name }
                 val tryModeDesc = when {
-                    selectedItems.size >= 2 -> "截图是一整套，把截图里的「$names」整套穿到模特身上。"
-                    else -> "只把截图里的这一件（$tryMode：$names）穿到模特身上，其他部位用衣橱配合衣物或保持模特底图穿搭。"
+                    selectedItems.size >= 2 -> "把截图里的「$names」整套穿到模特身上。"
+                    else -> "把截图里的这一件（$tryMode：$names）穿到模特身上。"
                 } + preciseHint
                 // 原图细节强制说明：拼色/袖子条纹/logo 这类「看起来不像整件衣服」的特征，
                 // 如果不说，生图模型会把原图简化成纯色（用户反馈：EA7 卫衣的白袖子、黑色袖子、胸口 EA7 标全丢了）
-                val detailHint = "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图上的所有细节都要原样搬到试穿图上：" +
-                    "原图有拼色拼接（色块位置、颜色、面积）就保留原样的拼接，有袖子条纹/文字/Logo、胸口品牌 Logo、拉链、抽绳、口袋就原样保留，" +
-                    "颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色（如果原图本来有拼色），**不要**去掉任何本来有的拼色或 logo，**不要**改成别的款式；" +
-                    // 注意：之前的版本在这里「举例」了「肩部灰色、胸口黑色、袖子白色条纹、袖口黑色」，
-                    // 结果生图模型把例子当成了要画的样式 —— 纯色深蓝卫衣被画成了灰肩+白袖条+黑袖子。
-                    // 所以这里不再举任何具体颜色组合的例子。
-                    "**如果原图是纯色，就不要自己加任何拼接色块**。" +
-                    // 白色/浅色衣服：拍照时衣服边缘常有阴影，生图模型会把阴影画成黑色边/黑色袖口（用户反馈白色卫衣袖子变黑）
-                    // 注意：这里一律用「肯定句」写（否定句无效是实测结论）
-                    "\n【浅色衣服的阴影】原图是白色/浅色的衣服时：衣身、袖子、袖口、下摆**全部是同一个浅色**（白色就全是白色）；" +
-                    "拍照时边缘的暗灰色只是阴影，试穿图里这些部位**照旧是浅色**。只有视觉描述里明确写了「拼色/黑色袖口/黑色袖子」才按那种颜色画。"
+                val detailHint = "\n原图上的拼色/袖子条纹/文字/Logo/拉链/抽绳/口袋都要原样保留，不要简化成纯色；原图是纯色时不要自己加拼接色块。" +
+                    "\n原图是白色/浅色的衣服时，边缘暗灰是阴影，衣身/袖子/袖口/下摆都是同一个浅色。"
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
                 // 调试：把最终参考图数量和描述打进 logcat（用户可反馈）
@@ -1512,7 +1491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
                         }
-                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，只裁剪了中间主体区域，不含截图里的裤子和鞋，位置：${it.positionLabel()}）"
+                        "${it.color}${it.name}（来自截图，完整展示在最外层）"
                     } + wardrobeDescs
                     tryOnGen.generateWithPrompt(
                         modelPath = modelPath,
@@ -1533,7 +1512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "上装" -> "上装"; "外套" -> "外套（最外层）"; "下装" -> "下装"
                             "连衣裙" -> "连衣裙"; "鞋子" -> "鞋子"; "配饰" -> "配饰"; else -> "衣物"
                         }
-                        "$role-${it.color}${it.name}（来自截图，**必须完整展示在最外层/画面主角**，位置：${it.positionLabel()}）"
+                        "${it.color}${it.name}（来自截图，完整展示在最外层）"
                     }) + wardrobeDescs
                     tryOnGen.generateWithPrompt(
                         modelPath = modelPath,
@@ -1612,7 +1591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (shotSel.isNotEmpty() && !shot.isNullOrBlank()) {
             shotSel.take(2).forEachIndexed { i, si ->
                 val crop = runCatching { cropFromScreenshotBlocking(shot, si) }.getOrNull() ?: shot
-                shotPairs.add(crop to "${si.category}-${si.color}${si.name}（来自截图，**必须完整展示在最外层/画面主角**）")
+                shotPairs.add(crop to "${si.color}${si.name}（来自截图，完整展示在最外层）")
             }
         }
 
@@ -1650,10 +1629,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         itemDescs = descs,
                         saveDir = saveDir,
                         cacheName = key,
-                        extraPrompt = "【本次试穿范围】把截图里的衣物（标记为「来自截图」的那一件）完整穿在最外层，其余为衣橱里搭配好的单品；" +
-                            "如果截图是毛衣/卫衣/针织衫/T恤等上装，**不要**在它外面再套外套或马甲，画面里不要出现外套。" +
-                            "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图的拼色、袖子条纹/文字/Logo、胸口 Logo、拉链、抽绳、口袋都要原样保留，不要简化成纯色。" +
-                            "\n【裤子/鞋子】只能用「来自衣橱」的那条裤子/那双鞋，不能沿用模特底图原来的裤子和鞋。",
+                        extraPrompt = "【本次试穿范围】把截图里的衣物完整穿在最外层，其余为衣橱里搭配好的单品；截图是上装时不套外套或马甲。" +
+                            "\n原图的拼色、袖子条纹/文字/Logo、拉链、抽绳、口袋都要原样保留，不要简化成纯色；原图是纯色时不要自己加拼接色块。" +
+                            "\n裤子/鞋子用「来自衣橱」的那条裤子/那双鞋。",
                         strictSingleLayer = true,
                         modelOutfit = modelOutfit2,
                         newPants = pantsDesc2,
@@ -1810,26 +1788,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 从搭配引擎给出的多套搭配里挑「最适合截图这件上衣」的一套：
-     * 分数 = 引擎分（已含配色/温度/风格） + 裤子上衣对比奖励 + 鞋子上衣对比奖励 + 稳定 tie-break（随上衣颜色变化）。
-     * tie-break 的作用：多套同分时不让永远是第一套（用户反馈：换很多上衣都配同一条灰裤同一双白鞋）。
+     * 给「截图衣物 + 衣橱单品」的一套搭配打综合分：
+     * 引擎分（配色/温度/厚薄/风格）+ 与截图衣物的配色对比/同色扣分 + 截图风格重合加分 + 稳定 tie-break。
      */
-    private fun outfitPickScore(o: Outfit, anchor: ClothingItem, temp: Double): Int {
+    private fun shotMatchScore(o: Outfit, anchors: List<ClothingItem>): Int {
         var sc = o.score
-        val topColor = anchor.color
+        val anchorColors = anchors.map { it.color }.filter { it.isNotBlank() }
+        val primary = anchorColors.firstOrNull() ?: ""
         val bottom = o.bottom
         val shoes = o.shoes
-        if (bottom != null && topColor.isNotBlank() && bottom.color.isNotBlank()) {
-            sc += if (bottom.color != topColor) 3 else -3
+        if (bottom != null && primary.isNotBlank() && bottom.color.isNotBlank()) {
+            sc += if (bottom.color != primary) 3 else -3
+            if (anchors.any { it.color == bottom.color }) sc -= 2
         }
-        if (shoes != null && topColor.isNotBlank() && shoes.color.isNotBlank()) {
-            sc += if (shoes.color != topColor) 3 else -3
+        if (shoes != null && primary.isNotBlank() && shoes.color.isNotBlank()) {
+            sc += if (shoes.color != primary) 3 else -3
+            if (anchors.any { it.color == shoes.color }) sc -= 2
         }
-        // 稳定 tie-break（0~5）：不同上衣颜色 → 不同结果
-        val key = "$topColor|${bottom?.id}|${shoes?.id}"
+        val anchorStyles = anchors.flatMap { it.styleTags.split(",").map { x -> x.trim() }.filter { x -> x.isNotBlank() } }
+        if (anchorStyles.isNotEmpty()) {
+            val allStyles = o.items.filter { it.id > 0 }.flatMap { it.styleTags.split(",").map { x -> x.trim() }.filter { x -> x.isNotBlank() } }
+            sc += allStyles.count { it in anchorStyles } * 2
+        }
+        val key = "$primary|${bottom?.id}|${shoes?.id}|${o.top?.id}|${o.outerwear?.id}"
         var h = key.hashCode()
         h = h xor (h shr 16)
-        sc += (h and 0x7FFFFFFF) % 6
+        sc += (h and 0x7FFFFFFF) % 5
         return sc
     }
 
@@ -1841,44 +1825,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): List<ClothingItem> {
         // 手动指定优先（用户自己选的衣橱衣物）
         if (manualWardrobe.isNotEmpty()) return manualWardrobe.filter { it.id > 0 }
+        if (wardrobe.isEmpty()) return emptyList()
 
         // 把截图单品转成虚拟 ClothingItem（id 负数），作为「已有的一件」参与搭配
         val shotVirtual = selectedItems.mapIndexed { i, s -> shotToVirtualItem(s, i) }
+        // 截图里已经有的类别不再重复从衣橱补
+        val shotCats = selectedItems.map { it.category }.toSet()
+        // 截图是上装（非马甲）：不配外套/马甲，避免盖住截图上装
+        val shotIsTop = selectedItems.any {
+            it.category == "上装" && !(it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲"))
+        }
 
-        // 逐个截图单品作为锚点，交给搭配引擎生成完整搭配
-        val picked = mutableListOf<ClothingItem>()
-        for (anchor in shotVirtual) {
-            if (anchor.category == "配饰") continue
+        // 以「截图衣物」为锚点，让引擎按配色/温度/厚薄/风格给每一条衣橱裤子打分、配对鞋，
+        // 然后从引擎给出的多套里按「与截图衣物的综合匹配度」(shotMatchScore) 挑最优的一套。
+        // 实测（2026-12-31）：之前只按 tempFit 排序 → 不管截图是什么上衣都选同一条裤子/同一双鞋；
+        // 现在改按「配色协调 + 对比 + 风格 + 厚薄」综合选，换一件上衣就换一套搭配。
+        val anchors = shotVirtual.filter { it.category != "配饰" }
+        val allOutfits = mutableListOf<Outfit>()
+        for (anchor in anchors) {
             val outs = runCatching {
                 outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
             }.getOrDefault(emptyList())
-            // 从引擎给出的多套里选一套：优先「下装/鞋子与上衣配色协调 + 颜色有对比」的那套，
-            // 并加一个随上衣颜色变化的稳定 tie-break（避免每件上衣都选到同一套 → 同一条裤子同一双鞋）。
-            val best = outs.maxByOrNull { o ->
-                outfitPickScore(o, anchor, w.temperature)
-            } ?: continue
-            // 只保留衣橱单品（id>0），去掉截图虚拟单品
-            picked += best.items.filter { it.id > 0 }
+            allOutfits.addAll(outs)
         }
-        // 兜底：若某类没被搭配引擎选中（衣橱里该类只有一件且与锚点同色、或季节全不匹配），
-        // 按「与截图衣物的配色协调 + 中性色」挑一件衣橱单品，保证「下装 + 鞋」一定来自衣橱。
-        // 注意：之前这里只用 prefersNeutral（灰/白都算中性色，永远选到灰裤白鞋），
-        // 现在先看配色是否协调（和截图颜色不撞），再看中性色。
-        val needCats = selectedItems.map { it.category }.toSet()
+        // 截图是上装时去掉带外套/马甲的套（保证截图这件完整展示）
+        val candidates = if (shotIsTop) {
+            allOutfits.filter { o -> o.outerwear == null && o.vest == null }
+        } else allOutfits
+        // 只保留「真的搭配到衣橱单品」的套
+        val withWardrobe = candidates.filter { o -> o.items.any { it.id > 0 } }
+        // 按综合匹配度排序（同分按颜色/风格稳定打散，避免总是同一套）
+        val ranked = withWardrobe.sortedByDescending { o -> shotMatchScore(o, anchors) }
+        val picked = mutableListOf<ClothingItem>()
+        ranked.firstOrNull()?.items?.filter { it.id > 0 }?.let { picked += it }
+
+        // 兜底：若某类（下装/鞋）没被搭配引擎选中（如衣橱里该类只有一件且与截图同色/季节全不匹配），
+        // 按「与截图衣物的配色协调 + 中性色 + 对比」挑一件衣橱单品，保证「下装 + 鞋」一定来自衣橱。
         val anchorColor = selectedItems.firstOrNull()?.color ?: ""
         fun fallbackScore(item: ClothingItem): Int {
             val c = item.color
             var sc = 0
-            if (c.isNotBlank() && anchorColor.isNotBlank() && c != anchorColor) {
-                // 与截图衣物不同色系（有对比）更耐看
-                sc += 1
-            }
-            // 中性色是安全牌，但不要总是同一个：按 id 做一点区分（保留稳定但不同衣橱会选不同）
+            if (c.isNotBlank() && anchorColor.isNotBlank() && c != anchorColor) sc += 1
             if (c in setOf("黑色", "白色", "灰色", "米色", "卡其色", "牛仔蓝")) sc += 2
             return sc
         }
         for (cat in listOf("下装", "鞋子")) {
-            if (cat in needCats) continue
+            if (cat in shotCats) continue
             if (picked.none { it.category == cat }) {
                 val cands = wardrobe.filter { it.category == cat && !it.excluded }
                 val seasonal = if (cat == "鞋子") {
@@ -1888,13 +1880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (best != null) picked += best
             }
         }
-        // 取第一套（最优）的衣橱单品作为「最合适的一套」
         val bestSet = picked.distinctBy { it.id }.take(4)
-
-        // 截图是上装（非马甲）：剔除外套/马甲，避免盖住截图上装
-        val shotIsTop = selectedItems.any {
-            it.category == "上装" && !(it.subtype.contains("马甲") || it.subtype.contains("背心") || it.subtype.contains("背心") || it.name.contains("马甲"))
-        }
         return if (shotIsTop) {
             bestSet.filterNot { it.category == "外套" || com.mohuan.app.recommend.Layering.isVest(it) }
         } else bestSet
@@ -1928,39 +1914,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fun isShot(it: ClothingItem) = it.id < 0
 
         // 围绕截图衣物做「补位」：先把截图单品当锚点，用规则引擎配上衣橱里缺的类别
-        val outfits = mutableListOf<Outfit>()
         val anchors = shotItems.filter { it.category != "配饰" }
-        // 1) 若截图里有上装：用 recommendForItem(上装锚点) 补下装+鞋+外套
+        val shotIsTop = selectedItems.any {
+            it.category == "上装" && !(it.subtype.contains("马甲") || it.subtype.contains("背心") || it.name.contains("马甲"))
+        }
+        // 1) 用 recommendForItem(截图锚点) 补下装+鞋（+外套）
+        val anchorOutfits = mutableListOf<Outfit>()
         for (anchor in anchors) {
             val match = when (anchor.category) {
-                "上装", "外套" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
-                "下装" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
-                "鞋子" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
-                "连衣裙" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
+                "上装", "外套", "下装", "鞋子", "连衣裙" -> outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
                 else -> emptyList()
             }
-            // 只保留「真的补到了衣橱单品」的搭配
             val withWardrobe = match.filter { o -> o.items.any { !isShot(it) } }
-            outfits.addAll(withWardrobe)
+            anchorOutfits.addAll(withWardrobe)
         }
-        // 2) 截图只有配饰 / 没补到时：按当前天气全衣橱推荐，取前 3 套
-        if (outfits.isEmpty()) {
-            outfits.addAll(outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits.take(3))
-        }
-        // 3) 下面的「3 套推荐穿搭」：按当前气温从衣橱整体推荐（含外套叠穿等完整方案），
-        //    再把截图产品替换进对应槽位（展示「截图款 + 衣橱款」）
-        //    用户明确要求：下面的推荐要跟当前气温走，不能因为毛衣不配外套而不显示外套
-        val weatherOutfits = outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits
-        val mergedWeather = weatherOutfits.map { o -> mergeShotItemsIntoOutfit(o, shotItems) }
-        // 合并两批：优先按气温推荐（围绕截图衣物 + 整体气温），去重后取 3 套
-        val finalOutfits = (mergedWeather + outfits.map { o -> mergeShotItemsIntoOutfit(o, shotItems) })
+        // 2) 截图是上装时：引擎会配外套叠穿 → 试穿时不能盖住截图这件，所以推荐只保留「无外套/无马甲」的
+        val baseOutfits = if (shotIsTop) {
+            anchorOutfits.filter { o -> o.outerwear == null && o.vest == null }
+        } else anchorOutfits
+        // 3) 按「与截图衣物的综合匹配度」排序（配色对比/风格/厚薄），取前 3 套
+        val ranked = baseOutfits
             .distinctBy { o -> o.items.map { it.id }.sorted() }
-            .sortedByDescending { it.score }
+            .sortedByDescending { o -> shotMatchScore(o, anchors) }
             .take(3)
+        // 兜底：若真的没推荐出（衣橱没有该类单品/季节全不匹配），再用当日推荐补
+        val finalOutfits = if (ranked.isNotEmpty()) ranked.toList()
+            else outfitEngine.recommendToday(wardrobe, w, shuffle = false).outfits
+                .map { o -> mergeShotItemsIntoOutfit(o, shotItems) }.take(3)
 
         // 补位单品：取最优搭配里的衣橱单品（去掉截图虚拟单品）
         val best = finalOutfits.firstOrNull()
         val autoWardrobe = best?.items?.filter { !isShot(it) }?.take(4) ?: emptyList()
+        // 补位单品与「试穿时实际用到的搭配」保持一致：二者取同一套最优搭配
         return ScreenshotAutoMatch(finalOutfits, autoWardrobe)
     }
 
@@ -1991,17 +1976,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): String? {
         val b64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90) ?: return null
         val names = selectedItems.joinToString("、") { it.name }
-        val sys = "你是服装细节描述专家。只输出对这件衣服的描述文字（200字以内），不要多余解释，不要 Markdown。"
-        val user = "只针对图中的这一件衣服（$names）描述，**不要**描述其他衣物、裤子、鞋子或背景。注意：衣服边缘的暗灰色是拍摄阴影，不要当成颜色写进去。请精确描述：\n" +
-            "1) 主色（具体到色相深浅，如浅卡其棕、浅驼色）\n" +
-            "2) 有几种颜色拼接？分别在哪里（领口/袖口/下摆/门襟/袖子上）？辅色是什么颜色？\n" +
-            "3) 花型/图案（如满印不规则几何印花的名称与颜色）\n" +
-            "4) 领型（V领/圆领/翻领…）、领口是否有拼色\n" +
-            "5) 材质与手感（针织/卫衣布/棉/化纤…）\n" +
-            "6) 版型（宽松/修身、长袖/短袖、有无拉链纽扣）\n" +
-            "最后请用一句话总结「这件衣服最关键、最不能变的 3 个特征」。"
+        // 实测（2026-12-31）：hy4-flash 是推理模型，长 prompt 会让它把 max_tokens 全用在 reasoning 上、
+        // 最终 content 为空 → 试穿 prompt 里拿不到「深棕罗纹」这类关键描述（33 原图 → 44 生成图罗纹变浅、图案走样）。
+        // 改成短 prompt（约 50 字，输出 80~120 字描述），实测 20 张上衣图全部稳定返回、2~4 秒。
+        val sys = "只输出衣服描述，不解释。"
+        val user = "描述这件衣服（$names）：主色、对比色拼接部位(领口/袖口/下摆/袖子等)、图案或文字logo、领型、材质、版型。120字内。"
         return try {
             com.mohuan.app.ai.HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64)
+                ?.takeIf { it.length >= 12 }
         } catch (e: Exception) {
             null
         }
@@ -2099,8 +2081,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun describeModelBaseOutfit(modelPath: String): String {
         val b64 = ImageBase64.encode(modelPath, maxDim = 1024, quality = 84) ?: return ""
-        val sys = "你是服装识别助手。用一句话描述照片中人物身上穿的衣服，包含上衣款式+主色+袖子上有没有织带/字母条/条纹/印花（有就写明位置和颜色）、袖口/领口/下摆颜色、裤子颜色款式、鞋子颜色。只回答一句话（80字内），不要解释。"
-        val user = "这个人身上穿的上衣、裤子、鞋分别是什么颜色和款式？包括袖子上有没有字母织带/条纹/图案、袖口领口下摆的颜色。"
+        // 短 prompt（同 describeScreenshotItemPrecisely 的原因：长 prompt 会让 hy4-flash 把 token 全用在推理上、返回空）
+        val sys = "用一句话描述照片中人物穿的衣服（上衣、裤子、鞋）。不解释。"
+        val user = "这个人身上穿的上衣、裤子、鞋分别是什么颜色和款式？"
         val reply = runCatching { HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64) }.getOrNull() ?: return ""
         return reply.replace("\n", " ").trim().take(120)
     }

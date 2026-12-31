@@ -137,11 +137,104 @@ class HunyuanTryOn {
                 lastError = "没有可用的参考衣物图片"
                 return@withContext null
             }
-            val itemDesc = itemDescs.joinToString("；")
             val prompt = if (strictSingleLayer) {
-                buildScreenshotReplacePrompt(modelOutfit, newPants, newShoes, itemDesc, itemB64s.size) + extraPrompt
+                // 截图试穿：图1 模特底图 + 图2..N 参考衣物（第一张是截图单品，后面是衣橱配合单品/整张截图中的其它单品）
+                // 实测（2026-12-31，20 上衣 + 20 裤子对照实验）：短、肯定句为主的模板最稳：
+                //  - 旧 prompt 里反复「不要保留任何颜色」+ 重复描述旧衣细节 → 模型把底图旧衣的灰肩/袖字带带到新衣服上；
+                //  - 改成「请把上衣换成图2的X」「图2之外的颜色和装饰一律不加」后 20/20 上衣无残留、深棕罗纹正确保留。
+                val oldDesc = if (modelOutfit.isNotBlank()) modelOutfit else "模特身上原来的衣服"
+                val sb = StringBuilder()
+                sb.append("这是一张真实照片：保留图1模特的脸、发型、身材、姿势、站姿和背景。")
+                // 第一张图 = 截图单品（或整张截图）；后续同类图 = 截图里的其它单品；衣橱单品按「上装/下装/鞋子」单独说明
+                val shotDescs = itemDescs.filter { !it.contains("来自衣橱") }
+                val wardrobeDescs = itemDescs.filter { it.contains("来自衣橱") }
+                val mainShot = shotDescs.firstOrNull().orEmpty()
+                val extraShots = shotDescs.drop(1)
+                sb.append("请把模特身上的上衣换成图2的${mainShot}。")
+                if (extraShots.isNotEmpty()) sb.append("画面里还有：${extraShots.joinToString("；")}。")
+                if (newPants.isNotBlank() || newShoes.isNotBlank() || wardrobeDescs.isNotEmpty()) {
+                    sb.append("图1原来穿的是「${oldDesc}」。")
+                    if (newPants.isNotBlank()) sb.append("裤子换成【${newPants}】。")
+                    if (newShoes.isNotBlank()) sb.append("鞋子换成【${newShoes}】。")
+                    // 衣橱里的其它单品（内搭/外套等）也按参考图画
+                    val otherWardrobe = wardrobeDescs.filterNot { it.contains("下装") || it.contains("鞋子") }
+                    if (otherWardrobe.isNotEmpty()) sb.append("另外搭配：${otherWardrobe.joinToString("；")}。")
+                }
+                sb.append("图2衣服的领口、袖子、袖口、下摆、衣身全部按图2的颜色和图案画，图2之外的颜色和装饰一律不加。")
+                sb.append("写实商业摄影，自然光，布料纹理清晰，背景不变。")
+                sb.toString() + extraPrompt
             } else {
-                buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
+                buildTryOnPrompt(itemDescs.joinToString("；"), itemB64s.size) + extraPrompt
+            }
+            composeTryOn(modelB64, itemB64s, prompt, cacheFile)
+        } catch (e: Exception) {
+            lastError = "网络请求失败：${e.message ?: "未知错误"}"
+            null
+        }
+    }
+
+    /**
+     * 通用试穿：图1 用户全身照 + 图2..N 衣物参考图 + 自定义换装指令。
+     * 用于「截图试同款」（把截图里的衣物 + 衣橱里的搭配穿到自己身上）。
+     */
+    suspend fun generateWithPrompt(
+        modelPath: String,
+        itemPaths: List<String>,
+        itemDescs: List<String>,
+        saveDir: File,
+        cacheName: String,
+        extraPrompt: String = "",
+        strictSingleLayer: Boolean = false,
+        /** 模特底图里原来穿的衣服颜色/款式（如「黑色毛衣、灰色运动裤、白色运动鞋」），用于点明「这些要被替换」 */
+        modelOutfit: String = "",
+        /** 这次要换上的衣橱裤子描述（如「黑色西装长裤」），空 = 不写替换句 */
+        newPants: String = "",
+        /** 这次要换上的衣橱鞋子描述（如「白色运动鞋」），空 = 不写替换句 */
+        newShoes: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            if (!File(modelPath).exists()) {
+                lastError = "模特底图不存在，请先设置模特照片"
+                return@withContext null
+            }
+            saveDir.mkdirs()
+            val cacheFile = File(saveDir, "$cacheName.jpg")
+            if (cacheFile.exists() && cacheFile.length() > 0) {
+                return@withContext cacheFile.absolutePath
+            }
+            val modelB64 = ImageBase64.encode(modelPath, maxDim = 2048, quality = 92)
+            if (modelB64 == null) {
+                lastError = "模特底图读取失败，请重新设置模特照片"
+                return@withContext null
+            }
+            val itemB64s = itemPaths.mapNotNull { ImageBase64.encode(it, maxDim = 1280, quality = 90) }
+            if (itemB64s.isEmpty()) {
+                lastError = "没有可用的参考衣物图片"
+                return@withContext null
+            }
+            val prompt = if (strictSingleLayer) {
+                // 截图试穿：用「图2 = 截图这件」的短肯定句模板（实测最稳）
+                // itemDescs: 前面是截图单品（来自截图…），后面是衣橱配合品（「下装-黑色休闲裤（来自衣橱）」）
+                val shotDescs = itemDescs.filter { !it.contains("来自衣橱") }
+                val wardrobeDescs = itemDescs.filter { it.contains("来自衣橱") }
+                val mainShot = shotDescs.firstOrNull().orEmpty()
+                val extra = shotDescs.drop(1).joinToString("；") { it }
+                val oldDesc = if (modelOutfit.isNotBlank()) modelOutfit else "模特身上原来的衣服"
+                val sb = StringBuilder()
+                sb.append("这是一张真实照片：保留图1模特的脸、发型、身材、姿势、站姿和背景。")
+                sb.append("请把模特身上的上衣换成图2的${mainShot}。")
+                if (extra.isNotBlank()) sb.append("画面里还有：${extra}。")
+                if (newPants.isNotBlank() || newShoes.isNotBlank() || wardrobeDescs.isNotEmpty()) {
+                    sb.append("图1原来穿的是「${oldDesc}」。")
+                    if (newPants.isNotBlank()) sb.append("裤子换成【${newPants}】。")
+                    if (newShoes.isNotBlank()) sb.append("鞋子换成【${newShoes}】。")
+                }
+                sb.append("图2衣服的领口、袖子、袖口、下摆、衣身全部按图2的颜色和图案画，图2之外的颜色和装饰一律不加。")
+                sb.append("写实商业摄影，自然光，布料纹理清晰，背景不变。")
+                sb.toString() + extraPrompt
+            } else {
+                buildTryOnPrompt(itemDescs.joinToString("；"), itemB64s.size) + extraPrompt
             }
             composeTryOn(modelB64, itemB64s, prompt, cacheFile)
         } catch (e: Exception) {
@@ -184,99 +277,24 @@ class HunyuanTryOn {
             val wardrobeB64s = wardrobePaths.mapNotNull { ImageBase64.encode(it, maxDim = 1280, quality = 90) }
             val b64s = mutableListOf(shotB64)
             b64s.addAll(wardrobeB64s)
-            val refs = buildString {
-                append("图2 是用户手机截图（其中的衣物是本次要试穿的同款，请严格按照图2里的款式/颜色/材质还原到模特身上）；")
-                if (wardrobeDescs.isNotEmpty()) {
-                    append("图3~图${b64s.size + 1} 是衣橱里要配合搭配的衣物：${wardrobeDescs.joinToString("；")}。")
-                }
-            }
-            // 也用新的替换式指令（肯定句），并传入衣橱描述
+            val mainShot = "截图里的衣服"
             val newPants = wardrobeDescs.firstOrNull { it.startsWith("下装") }?.substringAfter("-")?.substringBefore("（来自衣橱）") ?: ""
             val newShoes = wardrobeDescs.firstOrNull { it.startsWith("鞋子") }?.substringAfter("-")?.substringBefore("（来自衣橱）") ?: ""
-            val basePrompt = buildScreenshotReplacePrompt("", newPants, newShoes, refs, b64s.size)
-            val prompt = basePrompt + "【本次试穿范围】$tryModeDesc"
+            val sb = StringBuilder()
+            sb.append("这是一张真实照片：保留图1模特的脸、发型、身材、姿势、站姿和背景。")
+            sb.append("请把模特身上的衣服换成图2的${mainShot}。")
+            if (wardrobeDescs.isNotEmpty()) {
+                if (newPants.isNotBlank()) sb.append("裤子换成【${newPants}】。")
+                if (newShoes.isNotBlank()) sb.append("鞋子换成【${newShoes}】。")
+            }
+            sb.append("图2衣服的领口、袖子、袖口、下摆、衣身全部按图2的颜色和图案画，图2之外的颜色和装饰一律不加。")
+            sb.append("写实商业摄影，自然光，布料纹理清晰，背景不变。")
+            val prompt = sb.toString() + "【本次试穿范围】$tryModeDesc"
             composeTryOn(modelB64, b64s, prompt, cacheFile)
         } catch (e: Exception) {
             lastError = "网络请求失败：${e.message ?: "未知错误"}"
             null
         }
-    }
-
-    /**
-     * 截图试穿专用严格指令：不做「内搭→上装→马甲→外套」的层级叠穿，
-     * 截图的衣服就是画面主角，绝不允许出现没提供的衣物（之前模型把截图里模特身上的马甲/外套搬到了生成图里）。
-     * 只配的衣橱单品（按截图类型选好的）必须原样出现。
-     *
-     * 关键：裤子/鞋子**必须**用「来自衣橱」的那几件，不能沿用截图里模特身上穿的那条裤子/那双鞋。
-     */
-    private fun buildScreenshotStrictPrompt(itemDesc: String, extraImageCount: Int): String {
-        return "这是一张真实照片：图1是同一位站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景完全不变）。" +
-            "请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。" +
-            "【最高优先级 · 只允许出现这些衣物】画面里只能出现上面列出的衣物（图2~图${extraImageCount + 1}里提供的）和完整的身体（脸/手/脚）；" +
-            "**绝对不能**出现任何没有列出的衣物、马甲、外套、内搭、配饰——尤其不要把截图里模特自己穿的马甲/外套/别的衣服搬进来！" +
-            "【主角规则】截图里的这件衣服必须**完整穿在最外层**：不要在外面再套外套或马甲，衣领、袖子、衣身、图案、颜色都要能被完整看到；" +
-            "只有一件衣物时，模特身上就只穿这一件 + 下装 + 鞋。" +
-            "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是没有列在图2~图${extraImageCount + 1}中的，都必须从画面里去掉，不能保留；" +
-            "截图里模特身上的其它衣物（马甲/外套/内搭等）也不能出现，除非它在本次列出的衣物里。" +
-            "【换装要求】换上的衣物要自然贴合模特的身体——衣长、袖长、肩宽、裤长随模特体型自然变化，垂坠和轻微褶皱要真实；" +
-            "【1:1 复刻 · 最重要的细节要求】衣物的颜色（主色 + 辅色/拼接色）、花型图案（花纹的形状、大小、排布）、领型、袖口与下摆的罗纹/拼接颜色、材质纹理，必须与原参考图**完全一致**：" +
-            "原图是什么颜色就用什么颜色（不要调深浅、不要换成同色系的近似色，更不要改成纯色）；原图有什么拼接（如深棕色领口/袖口/下摆罗纹）就必须保留这些拼接；" +
-            "原图是什么花型（如满印几何花纹）就保留什么花型，不要简化、不要丢掉图案、不要改成别的图案或素色；" +
-            "原图是针织就针织、是卫衣布就卫衣布，不要换成别的质地。" +
-            "【画面质感】写实商业摄影风格，自然光线，布料有真实纹理，画面干净，**超高清晰度、细节丰富**" +
-            "（衣物缝线、拉链、纽扣、褶皱、材质纹理和模特五官、发丝都清晰锐利，不要糊、不要低清、不要涂抹感）；" +
-            "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
-            "【背景】保持图1的纯色背景不变，不要加任何杂物。"
-    }
-
-    /**
-     * 截图试穿 + 「图1旧衣物 → 新衣物」替换版（实测有效版）：
-     *
-     * 实测（2026-12-31，hy-image-v3.5 single_non_local_edit）：
-     *  - 只写「**不能**沿用图1的灰裤白鞋」→ 模型照抄底图灰裤白鞋（否定指令无效）；
-     *  - 改成「把裤子换成【深蓝色直筒牛仔裤】，鞋子换成【黑色帆布鞋】」→ 模型确实换掉了。
-     * 所以这里用**肯定句**逐件写出「图1旧的是 X / 请换成 Y」，而不是只说「不要保留 X」。
-     *
-     * @param modelOutfit 图1模特原本穿的衣服（颜色/款式描述），用于点明「旧的是什么」
-     * @param newPants    这次要换成的裤子描述（来自衣橱），如「黑色西装长裤」
-     * @param newShoes    这次要换成的鞋子描述（来自衣橱），如「白色运动鞋」
-     */
-    private fun buildScreenshotReplacePrompt(
-        modelOutfit: String,
-        newPants: String,
-        newShoes: String,
-        itemDesc: String,
-        extraImageCount: Int
-    ): String {
-        val oldDesc = if (modelOutfit.isNotBlank()) modelOutfit else "灰色运动裤、白色运动鞋"
-        val sb = StringBuilder()
-        // 1) 基础描述：短、肯定句为主（长段落里否定句太多会把模型带偏）
-        sb.append("这是一张真实照片：图1是站在纯色背景前的模特（保留他的脸、发型、身材、姿势、站姿和背景）。")
-        sb.append("请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。")
-        sb.append("画面里出现的衣物就是这些（图2~图${extraImageCount + 1}提供的）+ 模特本人的脸和手。")
-        // 2) 核心：把底图旧衣服逐件换成新的（肯定句）
-        sb.append("【最重要：把图1的旧衣服换成新的】图1模特原本穿的是「${oldDesc}」。")
-        if (newPants.isNotBlank()) {
-            sb.append("请把图1模特的裤子**换成**【${newPants}】（就是参考图里标注「来自衣橱 · 下装」的那张，颜色/裤型/长度/材质以它为准）。")
-        }
-        if (newShoes.isNotBlank()) {
-            sb.append("请把图1模特的鞋子**换成**【${newShoes}】（就是参考图里标注「来自衣橱 · 鞋子」的那张，颜色/款式以它为准）。")
-        }
-        sb.append("换完之后，图1原来的${oldDesc}就全部被新衣物替换掉了；画面里的裤子/鞋子按上面新换的颜色和款式画。")
-        // 2.5) 上衣也要整体换掉（重点：图1旧上衣的袖子/袖口颜色可能被带过来）
-        // 实测：白色卫衣生成出来袖子/袖口变黑，是因为图1底图的旧上衣袖子有黑色 → 需要明确说「旧上衣的颜色也换掉」
-        sb.append("图1的旧上衣也整体换成截图这件：旧上衣的颜色、袖子、袖口、领口、下摆的颜色都按截图这件重新画，" +
-            "**旧上衣身上的任何颜色都不要保留**（比如旧上衣袖口/袖子是黑色的，换成截图这件之后袖口和袖子就是截图这件本身的颜色）。" +
-            // 实测（2026-12-31）：底图上衣原本袖子两侧有黑色字母织带（EA7），生成的毛衣袖子上也被带了两条织带 →
-            // 必须连「图案/装饰」也说清楚要按截图这件来，截图这件没有就不要画。
-            "旧上衣上的**图案/条纹/字母织带/Logo/印花装饰**也一律按截图这件来画：截图这件袖子是素色就画素色，截图这件没有的装饰**一个都不要加到新衣服上**" +
-            "（例如旧上衣袖子两侧有黑色字母织带、旧上衣袖口有黑色拼色——换成截图这件之后这些都不存在，整件袖子就是截图这件本身的样子）。")
-        // 3) 主角规则（肯定句）
-        sb.append("截图里的这件衣服完整穿在最外层，衣领、袖子、衣身、图案、颜色都完整可见。")
-        // 4) 复刻细节
-        sb.append("衣物的颜色（主色/辅色/拼接色）、花型图案、领型、袖口下摆的罗纹、材质、Logo 都和原参考图一致；原图是什么颜色就画什么颜色。")
-        sb.append("【画面质感】写实商业摄影，自然光线，布料有真实纹理，超高清晰度，细节锐利。")
-        return sb.toString()
     }
 
     /** 试穿核心指令（图1 = 模特底图，图2.. = 衣物参考图） */
