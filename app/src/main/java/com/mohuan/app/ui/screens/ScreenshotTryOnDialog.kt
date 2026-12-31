@@ -239,6 +239,33 @@ fun ScreenshotTryOnDialog(
                                     color = TextPrimary,
                                     lineHeight = 16.sp
                                 )
+                                // 自动挑好的衣橱单品（裤子/鞋子）展示：用户能看到系统配了什么，点一下可以换
+                                if (useWardrobe && pickedWardrobeIds.isEmpty() && wardrobe.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    vm.autoCompanionsForScreenshot(picked).let { comps ->
+                                        if (comps.isNotEmpty()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text("将自动搭配：", fontSize = 11.sp, color = TextSecondary)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    comps.take(4).forEach { w ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(34.dp)
+                                                                .background(WarmCard, RoundedCornerShape(8.dp))
+                                                        ) {
+                                                            AsyncImage(
+                                                                model = w.photoPath,
+                                                                contentDescription = w.category,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("手动指定衣橱衣物（可选，不选=自动挑）", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary, modifier = Modifier.weight(1f))

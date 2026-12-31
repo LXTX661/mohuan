@@ -1366,6 +1366,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // 组装参考图：截图本身（作为截图中衣物的参考）+ 截图单品裁剪图 + 衣橱配合单品
         viewModelScope.launch {
+            android.util.Log.d("MohuanTryOn", "截图试穿开始：selected=${selectedItems.map { "${it.category}/${it.name}/${it.color}" }}")
             // 截图衣物「是否要完整展示在最外层」的说明（毛衣不套外套、马甲穿最外）
             val outerHint = buildString {
                 if (selectedItems.any { it.category == "上装" && !it.subtype.contains("马甲") && !it.subtype.contains("背心") && !it.name.contains("马甲") }) {
@@ -1406,12 +1407,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wardrobeDescs.add(describeWardrobeItemForTryOn(w))
                 }
                 val cacheName = "screenshot_${System.currentTimeMillis()}"
+                // 模特底图里原来穿的衣服（用于点明「这些要被替换」——防止模型保留图1的灰裤白鞋）
+                val modelOutfit = runCatching { describeModelBaseOutfit(modelPath) }.getOrNull().orEmpty()
+                android.util.Log.d("MohuanTryOn", "模特底图原穿搭=$modelOutfit")
                 // 用视觉模型先精确描述这次要试穿的衣服（主色/辅色/花型/领型/袖口/下摆/材质），写进试穿指令里，
                 // 让生图模型照着复刻（之前只靠一块截图，花纹和配色容易走样）。
                 // 只描述「截图选中的那一件」：用裁剪图（避免整张截图里裤子和鞋也被描述进去、被复制进试穿图）
                 val descShotPath = selectedItems.firstOrNull()?.let { cropFromScreenshot(shot, it) } ?: shot
-                val preciseDesc = runCatching { describeScreenshotItemPrecisely(descShotPath, selectedItems) }.getOrNull()
-                val preciseHint = if (preciseDesc.isNullOrBlank()) "" else {
+                val preciseDesc = runCatching { describeScreenshotItemPrecisely(descShotPath, selectedItems) }
+                    .getOrNull()
+                    ?.takeIf { it.length >= 12 }
+                val preciseHint = if (preciseDesc.isNullOrBlank() || preciseDesc.length < 12) "" else {
                     "\n【这件衣服的精确描述 · 必须按此 1:1 复刻】$preciseDesc。" +
                         "特别注意：颜色（主色+辅色/拼接色）、花型图案、领型、袖口与下摆的罗纹/拼接颜色都要与原图完全一致，不能换成同色系近似色或别的质地。"
                 }
@@ -1421,8 +1427,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedItems.size >= 2 -> "截图是一整套，把截图里的「$names」整套穿到模特身上。"
                     else -> "只把截图里的这一件（$tryMode：$names）穿到模特身上，其他部位用衣橱配合衣物或保持模特底图穿搭。"
                 } + preciseHint
+                // 原图细节强制说明：拼色/袖子条纹/logo 这类「看起来不像整件衣服」的特征，
+                // 如果不说，生图模型会把原图简化成纯色（用户反馈：EA7 卫衣的白袖子、黑色袖子、胸口 EA7 标全丢了）
+                val detailHint = "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图上的所有细节都要原样搬到试穿图上：" +
+                    "拼色色块的位置和颜色（例如「肩部灰色、胸口黑色、袖子白色条纹、袖口黑色」）、袖子上的条纹/文字/Logo、胸口的品牌 Logo、" +
+                    "拉链、抽绳、口袋位置，颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色，**不要**去掉任何拼色或 logo，**不要**改成别的款式。"
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
+                // 调试：把最终参考图数量和描述打进 logcat（用户可反馈）
+                android.util.Log.d("MohuanTryOn", "参考图: 截图款=${selectedItems.size} 裁剪=${crops.size} 衣橱=${finalWardrobeItems.size} = ${finalWardrobeItems.joinToString { "${it.category}/${it.color}${it.subtype}" }}")
+                android.util.Log.d("MohuanTryOn", "裁剪路径=${crops.joinToString("|")}")
+
                 val result = if (crops.isNotEmpty() && crops.size == selectedItems.size) {
                     // 只用裁剪出的「截图单品」图 + 衣橱配合图：不再附整张截图原图，
                     // 否则模型会照抄截图里的裤子和鞋子（用户反馈：换不同上衣都配截图里那条裤子/鞋）
@@ -1440,8 +1455,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         itemDescs = itemDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint",
-                        strictSingleLayer = true
+                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint$detailHint",
+                        strictSingleLayer = true,
+                        modelOutfit = modelOutfit
                     )
                 } else {
                     // 裁剪失败时用原始截图作兜底，但同样走严格模式（只出现选中的截图件 + 衣橱单品）
@@ -1458,8 +1474,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         itemDescs = rawItemDescs,
                         saveDir = saveDir,
                         cacheName = cacheName,
-                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint",
-                        strictSingleLayer = true
+                        extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint$detailHint",
+                        strictSingleLayer = true,
+                        modelOutfit = modelOutfit
                     )
                 }
                 if (result != null) {
@@ -1550,6 +1567,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     items.filterNot { desc -> desc.second.contains("外套") }
                 } else items
                 val allItems = shotPairs + wardrobeForThis
+                val modelOutfit2 = runCatching { describeModelBaseOutfit(modelPath) }.getOrNull().orEmpty()
                 val result = if (shotPairs.isNotEmpty()) {
                     // 带截图款：用严格模式，确保截图那件衣服在最外层、不被衣橱外套盖住
                     val descs = allItems.map { it.second }
@@ -1560,8 +1578,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         saveDir = saveDir,
                         cacheName = key,
                         extraPrompt = "【本次试穿范围】把截图里的衣物（标记为「来自截图」的那一件）完整穿在最外层，其余为衣橱里搭配好的单品；" +
-                            "如果截图是毛衣/卫衣/针织衫/T恤等上装，**不要**在它外面再套外套或马甲，画面里不要出现外套。",
-                        strictSingleLayer = true
+                            "如果截图是毛衣/卫衣/针织衫/T恤等上装，**不要**在它外面再套外套或马甲，画面里不要出现外套。" +
+                            "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图的拼色、袖子条纹/文字/Logo、胸口 Logo、拉链、抽绳、口袋都要原样保留，不要简化成纯色。" +
+                            "\n【裤子/鞋子】只能用「来自衣橱」的那条裤子/那双鞋，不能沿用模特底图原来的裤子和鞋。",
+                        strictSingleLayer = true,
+                        modelOutfit = modelOutfit2
                     )
                 } else {
                     tryOnGen.generate(modelPath, items, saveDir, key)
@@ -1848,7 +1869,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): String? {
         val b64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90) ?: return null
         val names = selectedItems.joinToString("、") { it.name }
-        val sys = "你是服装细节描述专家。请用中文简明、精确地描述图中这件衣服的视觉特征，只输出描述文字，不要多余解释。"
+        val sys = "你是服装细节描述专家。只输出对这件衣服的描述文字（200字以内），不要多余解释，不要 Markdown。"
         val user = "只针对图中的这一件衣服（$names）描述，**不要**描述其他衣物、裤子、鞋子或背景。请精确描述：\n" +
             "1) 主色（具体到色相深浅，如浅卡其棕、浅驼色）\n" +
             "2) 有几种颜色拼接？分别在哪里（领口/袖口/下摆/门襟/袖子上）？辅色是什么颜色？\n" +
@@ -1862,6 +1883,125 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             null
         }
+    }
+
+    // ---------- 截图裁剪的颜色判断辅助 ----------
+
+    /** 把颜色名映射到 RGB 参考值（没有匹配返回 null） */
+    private fun colorNameToRgb(name: String): IntArray? {
+        val n = name.trim()
+        if (n.isBlank() || n == "未识别") return null
+        val rules = listOf(
+            listOf("黑") to intArrayOf(28, 28, 30),
+            listOf("白") to intArrayOf(238, 236, 230),
+            listOf("灰") to intArrayOf(140, 140, 142),
+            listOf("红") to intArrayOf(170, 50, 45),
+            listOf("粉") to intArrayOf(226, 170, 175),
+            listOf("橙", "橘") to intArrayOf(214, 138, 70),
+            listOf("黄") to intArrayOf(222, 190, 90),
+            listOf("绿") to intArrayOf(90, 140, 90),
+            listOf("蓝") to intArrayOf(70, 110, 160),
+            listOf("紫") to intArrayOf(140, 110, 165),
+            listOf("棕", "咖", "驼", "杏", "卡其", "米", "燕麦") to intArrayOf(160, 130, 100)
+        )
+        rules.forEach { (kws, rgb) ->
+            if (kws.any { n.contains(it) }) return rgb
+        }
+        return null
+    }
+
+    /**
+     * 猜测裁剪框内「这件衣服」的代表色：
+     * - 优先用识别出的颜色名对应的 RGB；
+     * - 否则取裁剪框中心 40% 区域的平均色（主体一定是衣服）。
+     */
+    private fun referenceColorGuess(bmp: android.graphics.Bitmap, l: Int, t: Int, w: Int, h: Int, colorName: String): IntArray? {
+        colorNameToRgb(colorName)?.let { return it }
+        var sr = 0.0; var sg = 0.0; var sb = 0.0; var n = 0
+        val x0 = l + w * 3 / 10; val x1 = l + w * 7 / 10
+        val y0 = t + h * 3 / 10; val y1 = t + h * 7 / 10
+        val stepX = ((x1 - x0) / 12).coerceAtLeast(1)
+        val stepY = ((y1 - y0) / 12).coerceAtLeast(1)
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val p = bmp.getPixel(x.coerceIn(0, bmp.width - 1), y.coerceIn(0, bmp.height - 1))
+                sr += android.graphics.Color.red(p); sg += android.graphics.Color.green(p); sb += android.graphics.Color.blue(p); n++
+                x += stepX
+            }
+            y += stepY
+        }
+        if (n < 4) return null
+        return intArrayOf((sr / n).toInt(), (sg / n).toInt(), (sb / n).toInt())
+    }
+
+    /** 一行里「大部分像素颜色和参考色差别很大」→ 认为这行是别的衣物（裤子/鞋/背景） */
+    private fun rowDiffersFrom(bmp: android.graphics.Bitmap, l: Int, row: Int, w: Int, ref: IntArray): Boolean {
+        var diff = 0; var n = 0
+        val step = (w / 20).coerceAtLeast(1)
+        var x = l
+        while (x < l + w && x < bmp.width) {
+            val p = bmp.getPixel(x, row.coerceIn(0, bmp.height - 1))
+            val d = kotlin.math.abs(android.graphics.Color.red(p) - ref[0]) +
+                kotlin.math.abs(android.graphics.Color.green(p) - ref[1]) +
+                kotlin.math.abs(android.graphics.Color.blue(p) - ref[2])
+            if (d > 90) diff++
+            n++
+            x += step
+        }
+        return n > 0 && diff * 2 > n
+    }
+
+    /** 一列里「大部分像素颜色和参考色差别很大」→ 认为这列是别的衣物 */
+    private fun colDiffersFrom(bmp: android.graphics.Bitmap, col: Int, t: Int, h: Int, ref: IntArray): Boolean {
+        var diff = 0; var n = 0
+        val step = (h / 16).coerceAtLeast(1)
+        var y = t
+        while (y < t + h && y < bmp.height) {
+            val p = bmp.getPixel(col.coerceIn(0, bmp.width - 1), y)
+            val d = kotlin.math.abs(android.graphics.Color.red(p) - ref[0]) +
+                kotlin.math.abs(android.graphics.Color.green(p) - ref[1]) +
+                kotlin.math.abs(android.graphics.Color.blue(p) - ref[2])
+            if (d > 90) diff++
+            n++
+            y += step
+        }
+        return n > 0 && diff * 2 > n
+    }
+
+    /**
+     * 用视觉模型读出「模特底图里模特现在穿的是什么」（如「黑色毛衣、灰色运动裤、白色运动鞋」）。
+     * 用于在试穿指令里明确点出「这些旧衣服要被替换」——否则 hy-image-v3.5 会保留底图的裤子和鞋。
+     * 失败返回空串（不影响流程）。
+     */
+    private suspend fun describeModelBaseOutfit(modelPath: String): String {
+        val b64 = ImageBase64.encode(modelPath, maxDim = 768, quality = 80) ?: return ""
+        val sys = "你只需回答一句话：这个人身上现在穿的上衣、裤子、鞋分别是什么颜色和款式，用中文列举（30字内），不要解释。"
+        val user = "这个人身上现在穿的衣服颜色和款式是什么？只回答一句话。"
+        val reply = runCatching { HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64) }.getOrNull() ?: return ""
+        return reply.replace("\n", " ").trim().take(60)
+    }
+
+    /**
+     * 供界面展示：根据当前选中的截图单品，实时算出「自动搭配的衣橱单品」（下装/鞋子/外套等）。
+     * 与真正生成时用的是同一套逻辑（chooseBestCompanions），所以界面上看到的 = 实际会配的，用户可以照着换。
+     */
+    fun autoCompanionsForScreenshot(selected: List<com.mohuan.app.ai.ScreenshotItem>): List<ClothingItem> {
+        if (selected.isEmpty()) return emptyList()
+        return runCatching {
+            chooseBestCompanions(
+                selectedItems = selected,
+                manualWardrobe = emptyList(),
+                w = _weather.value ?: WeatherInfo(
+                    cityName = "未知", weatherDesc = "—",
+                    temperature = 18.0, feelsLike = 18.0,
+                    tempMin = 15.0, tempMax = 22.0, humidity = 50,
+                    precipProbability = 0, weatherCode = 0
+                ),
+                wardrobe = _wardrobe.value.filter { !it.excluded }
+            )
+        }.getOrDefault(emptyList())
     }
 
     /** 把截图里的某个单品（坐标 0~1000）裁剪成独立图片，存到 filesDir/crops，失败返回 null */
@@ -1878,15 +2018,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cropW = (right - left).coerceAtLeast(1)
                 val cropH = (bottom - top).coerceAtLeast(1)
                 // 上装/下装这类「穿在模特身上、周围可能有其它衣物」的类别：
-                // 只取中间主体区域（左右各收 32%、上下各收 20%），避免把截图里模特的裤子和鞋一起裁进来
-                // （用户反馈：换不同上衣试穿，配的总是截图里那条裤子和鞋）。其余类别按识别框完整裁剪。
+                // 识别框可能把旁边/下面的裤子、鞋也框进来 → 用「颜色」判断：
+                // 从框的底部（以及两侧）把那些「明显不是这件衣服颜色」的像素切掉（如灰裤子、白鞋），
+                // 同时再收一点边缘，保证参考图里只有截图这件上衣本身（用户反馈：换不同上衣试穿，配的总是截图里那条裤子和鞋）。
                 val shrink = item.category == "上装" || item.category == "下装"
-                val sx = if (shrink) (cropW * 0.32f).toInt() else 0
-                val sy = if (shrink) (cropH * 0.20f).toInt() else 0
-                val useL = (left + sx).coerceIn(0, w - 1)
-                val useT = (top + sy).coerceIn(0, h - 1)
-                val useW = (cropW - sx * 2).coerceAtLeast(1).coerceAtMost(w - useL)
-                val useH = (cropH - sy * 2).coerceAtLeast(1).coerceAtMost(h - useT)
+                var useL = left
+                var useT = top
+                var useW = cropW
+                var useH = cropH
+                if (shrink) {
+                    // 1) 先收掉侧边/上下一点边缘（保留中间主体）
+                    val sx = (cropW * 0.06f).toInt()
+                    val sy = (cropH * 0.04f).toInt()
+                    useL = (left + sx).coerceIn(0, w - 1)
+                    useT = (top + sy).coerceIn(0, h - 1)
+                    useW = (cropW - sx * 2).coerceAtLeast(1).coerceAtMost(w - useL)
+                    useH = (cropH - sy * 2).coerceAtLeast(1).coerceAtMost(h - useT)
+                    // 2) 按颜色切掉底部/两侧不属于这件衣服的区域（裤子/鞋色差明显）
+                    val ref = referenceColorGuess(bmp, useL, useT, useW, useH, item.color)
+                    if (ref != null) {
+                        // 从底部往上扫：连续多行「大部分像素颜色和参考色差很大」就认为切到了别的衣物，从那里截断
+                        var row = useT + useH - 1
+                        var cutRows = 0
+                        while (row > useT + (useH * 0.35f).toInt()) {
+                            if (rowDiffersFrom(bmp, useL, row, useW, ref)) {
+                                cutRows++
+                            } else {
+                                // 连续 3 行都是同色 → 停
+                                if (cutRows > 0) break
+                            }
+                            if (cutRows >= 2) break
+                            row--
+                        }
+                        if (cutRows >= 2) {
+                            val newH = (row - useT).coerceAtLeast((useH * 0.45f).toInt())
+                            useH = newH.coerceAtMost(useH)
+                        }
+                        // 再从左右两侧向内收掉明显不是这件衣服颜色的列（例如上衣旁边的裤子）
+                        var l = useL
+                        var r = useL + useW - 1
+                        var lCut = 0
+                        while (l < useL + (useW * 0.25f).toInt() && colDiffersFrom(bmp, l, useT, useH, ref)) { l++; lCut++ }
+                        var rCut = 0
+                        while (r > useL + useW - (useW * 0.25f).toInt() && colDiffersFrom(bmp, r, useT, useH, ref)) { r--; rCut++ }
+                        if (lCut >= 3 || rCut >= 3) {
+                            useL = l.coerceIn(0, w - 1)
+                            useW = (r - l + 1).coerceAtLeast(1).coerceAtMost(w - useL)
+                        }
+                    }
+                }
                 val crop = android.graphics.Bitmap.createBitmap(bmp, useL, useT, useW, useH)
                 val outDir = java.io.File(getApplication<Application>().filesDir, "crops")
                 outDir.mkdirs()

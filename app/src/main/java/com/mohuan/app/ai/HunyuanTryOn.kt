@@ -108,7 +108,9 @@ class HunyuanTryOn {
         saveDir: File,
         cacheName: String,
         extraPrompt: String = "",
-        strictSingleLayer: Boolean = false
+        strictSingleLayer: Boolean = false,
+        /** 模特底图里原来穿的衣服颜色/款式（如「黑色毛衣、灰色运动裤、白色运动鞋」），用于点明「这些要被替换」 */
+        modelOutfit: String = ""
     ): String? = withContext(Dispatchers.IO) {
         try {
             lastError = null
@@ -133,7 +135,7 @@ class HunyuanTryOn {
             }
             val itemDesc = itemDescs.joinToString("；")
             val prompt = if (strictSingleLayer) {
-                buildScreenshotStrictPrompt(itemDesc, itemB64s.size) + extraPrompt
+                buildScreenshotStrictPromptOld(modelOutfit, itemDesc, itemB64s.size) + extraPrompt
             } else {
                 buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
             }
@@ -205,9 +207,11 @@ class HunyuanTryOn {
             "请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。" +
             "【最高优先级 · 只允许出现这些衣物】画面里只能出现上面列出的衣物（图2~图${extraImageCount + 1}里提供的）和完整的身体（脸/手/脚）；" +
             "**绝对不能**出现任何没有列出的衣物、马甲、外套、内搭、配饰——尤其不要把截图里模特自己穿的马甲/外套/别的衣服搬进来！" +
-            "【裤子/鞋子必须换成衣橱里的那几件 · 非常重要】下装和鞋子**只能**使用「来自衣橱」的那条裤子/那条裙子/那双鞋；" +
-            "**绝对不能**沿用截图里模特身上原本穿的那条裤子/裙子/那双鞋，也不能保留截图里的配色；" +
-            "如果清单里没有单独列出下装或鞋子，就**不要**出现截图里的那条裤子或那双鞋（改成素色基础款或干脆不出现）。" +
+            "【⚠️ 模特底图的旧衣服必须换掉 · 最重要】图1模特现在身上穿的那件上衣、那条裤子、那双鞋只是「底图旧衣服」，**不是**这次要保留的：" +
+            "凡是本次没有列在衣物清单里的旧衣服（包括图1的灰色裤子、白色运动鞋、旧上衣、旧袜子），都**必须从画面里去掉并换成清单里的新款**；" +
+            "其中【下装】和【鞋子】**只能**使用清单里标注「来自衣橱」的那几件，衣长/裤型/颜色/材质都以那几件参考图为准；" +
+            "**绝对不允许**因为「模特底图原来穿的是灰色裤子和白鞋」就照着旧裤子旧鞋画——它们在本次就是要被替换掉的对象。" +
+            "（如果清单里没有列出下装或鞋子，才保留图1的素色基础款，不要另外编造。）" +
             "【主角规则】截图里的这件衣服必须**完整穿在最外层**：不要在外面再套外套或马甲，衣领、袖子、衣身、图案、颜色都要能被完整看到；" +
             "只有一件衣物时，模特身上就只穿这一件 + 下装 + 鞋。" +
             "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是没有列在图2~图${extraImageCount + 1}中的，都必须从画面里去掉，不能保留；" +
@@ -221,6 +225,21 @@ class HunyuanTryOn {
             "（衣物缝线、拉链、纽扣、褶皱、材质纹理和模特五官、发丝都清晰锐利，不要糊、不要低清、不要涂抹感）；" +
             "绝对不要卡通、插画、3D 渲染、动画或夸张美颜效果。" +
             "【背景】保持图1的纯色背景不变，不要加任何杂物。"
+    }
+
+    /**
+     * 截图试穿 + 「图1旧衣物遮蔽」版本：
+     * 上面 【⚠️ 模特底图的旧衣服必须换掉】那段文字在实测里完全没效果 —— hy-image-v3.5 的
+     * single_non_local_edit 是「改哪就说哪」，说「不要动裤子鞋子」它就保留底图原样。
+     * 这里改成「显式点出图1模特原来穿的是什么颜色，并说它们要被替换」。
+     */
+    private fun buildScreenshotStrictPromptOld(modelOutfit: String, itemDesc: String, extraImageCount: Int): String {
+        val oldExplain = if (modelOutfit.isNotBlank()) {
+            "【图1模特现在穿的是「${modelOutfit}」——这些旧衣服全部要被替换掉】" +
+                "本次要把图1模特身上的${modelOutfit}换成下面的新衣物，**图1的旧颜色/旧款式不要保留在试穿图上**；" +
+                "尤其当清单里给出了「来自衣橱」的下装和鞋子时，画面里的裤子/鞋子必须是图2~图${extraImageCount + 1}里那几件，而不是图1模特原本穿的那条裤子/那双鞋。"
+        } else ""
+        return buildScreenshotStrictPrompt(itemDesc, extraImageCount) + oldExplain
     }
 
     /** 试穿核心指令（图1 = 模特底图，图2.. = 衣物参考图） */
