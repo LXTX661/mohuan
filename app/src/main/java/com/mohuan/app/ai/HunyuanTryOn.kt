@@ -110,7 +110,11 @@ class HunyuanTryOn {
         extraPrompt: String = "",
         strictSingleLayer: Boolean = false,
         /** 模特底图里原来穿的衣服颜色/款式（如「黑色毛衣、灰色运动裤、白色运动鞋」），用于点明「这些要被替换」 */
-        modelOutfit: String = ""
+        modelOutfit: String = "",
+        /** 这次要换上的衣橱裤子描述（如「黑色西装长裤」），空 = 不写替换句 */
+        newPants: String = "",
+        /** 这次要换上的衣橱鞋子描述（如「白色运动鞋」），空 = 不写替换句 */
+        newShoes: String = ""
     ): String? = withContext(Dispatchers.IO) {
         try {
             lastError = null
@@ -135,7 +139,7 @@ class HunyuanTryOn {
             }
             val itemDesc = itemDescs.joinToString("；")
             val prompt = if (strictSingleLayer) {
-                buildScreenshotStrictPromptOld(modelOutfit, itemDesc, itemB64s.size) + extraPrompt
+                buildScreenshotReplacePrompt(modelOutfit, newPants, newShoes, itemDesc, itemB64s.size) + extraPrompt
             } else {
                 buildTryOnPrompt(itemDesc, itemB64s.size) + extraPrompt
             }
@@ -207,11 +211,6 @@ class HunyuanTryOn {
             "请把模特身上的衣服，换成下面列出的衣物：${itemDesc}。" +
             "【最高优先级 · 只允许出现这些衣物】画面里只能出现上面列出的衣物（图2~图${extraImageCount + 1}里提供的）和完整的身体（脸/手/脚）；" +
             "**绝对不能**出现任何没有列出的衣物、马甲、外套、内搭、配饰——尤其不要把截图里模特自己穿的马甲/外套/别的衣服搬进来！" +
-            "【⚠️ 模特底图的旧衣服必须换掉 · 最重要】图1模特现在身上穿的那件上衣、那条裤子、那双鞋只是「底图旧衣服」，**不是**这次要保留的：" +
-            "凡是本次没有列在衣物清单里的旧衣服（包括图1的灰色裤子、白色运动鞋、旧上衣、旧袜子），都**必须从画面里去掉并换成清单里的新款**；" +
-            "其中【下装】和【鞋子】**只能**使用清单里标注「来自衣橱」的那几件，衣长/裤型/颜色/材质都以那几件参考图为准；" +
-            "**绝对不允许**因为「模特底图原来穿的是灰色裤子和白鞋」就照着旧裤子旧鞋画——它们在本次就是要被替换掉的对象。" +
-            "（如果清单里没有列出下装或鞋子，才保留图1的素色基础款，不要另外编造。）" +
             "【主角规则】截图里的这件衣服必须**完整穿在最外层**：不要在外面再套外套或马甲，衣领、袖子、衣身、图案、颜色都要能被完整看到；" +
             "只有一件衣物时，模特身上就只穿这一件 + 下装 + 鞋。" +
             "【严禁凭空添加衣物 · 重要】模特底图（图1）里原本穿的衣服，凡是没有列在图2~图${extraImageCount + 1}中的，都必须从画面里去掉，不能保留；" +
@@ -228,18 +227,38 @@ class HunyuanTryOn {
     }
 
     /**
-     * 截图试穿 + 「图1旧衣物遮蔽」版本：
-     * 上面 【⚠️ 模特底图的旧衣服必须换掉】那段文字在实测里完全没效果 —— hy-image-v3.5 的
-     * single_non_local_edit 是「改哪就说哪」，说「不要动裤子鞋子」它就保留底图原样。
-     * 这里改成「显式点出图1模特原来穿的是什么颜色，并说它们要被替换」。
+     * 截图试穿 + 「图1旧衣物 → 新衣物」替换版（实测有效版）：
+     *
+     * 实测（2026-12-31，hy-image-v3.5 single_non_local_edit）：
+     *  - 只写「**不能**沿用图1的灰裤白鞋」→ 模型照抄底图灰裤白鞋（否定指令无效）；
+     *  - 改成「把裤子换成【深蓝色直筒牛仔裤】，鞋子换成【黑色帆布鞋】」→ 模型确实换掉了。
+     * 所以这里用**肯定句**逐件写出「图1旧的是 X / 请换成 Y」，而不是只说「不要保留 X」。
+     *
+     * @param modelOutfit 图1模特原本穿的衣服（颜色/款式描述），用于点明「旧的是什么」
+     * @param newPants    这次要换成的裤子描述（来自衣橱），如「黑色西装长裤」
+     * @param newShoes    这次要换成的鞋子描述（来自衣橱），如「白色运动鞋」
      */
-    private fun buildScreenshotStrictPromptOld(modelOutfit: String, itemDesc: String, extraImageCount: Int): String {
-        val oldExplain = if (modelOutfit.isNotBlank()) {
-            "【图1模特现在穿的是「${modelOutfit}」——这些旧衣服全部要被替换掉】" +
-                "本次要把图1模特身上的${modelOutfit}换成下面的新衣物，**图1的旧颜色/旧款式不要保留在试穿图上**；" +
-                "尤其当清单里给出了「来自衣橱」的下装和鞋子时，画面里的裤子/鞋子必须是图2~图${extraImageCount + 1}里那几件，而不是图1模特原本穿的那条裤子/那双鞋。"
-        } else ""
-        return buildScreenshotStrictPrompt(itemDesc, extraImageCount) + oldExplain
+    private fun buildScreenshotReplacePrompt(
+        modelOutfit: String,
+        newPants: String,
+        newShoes: String,
+        itemDesc: String,
+        extraImageCount: Int
+    ): String {
+        val base = buildScreenshotStrictPrompt(itemDesc, extraImageCount)
+        val oldDesc = if (modelOutfit.isNotBlank()) "图1模特原本穿的是「${modelOutfit}」。" else "图1模特原本穿了一条灰色运动裤和一双白色运动鞋。"
+        val sb = StringBuilder()
+        sb.append(base)
+        sb.append("【把裤子和鞋子换掉 · 最重要的一件事】").append(oldDesc)
+        if (newPants.isNotBlank()) {
+            sb.append("请把图1模特身上的裤子**换成**「${newPants}」（就是后面参考图里标注「来自衣橱 · 下装」的那一张，裤子的颜色、裤型、长度、材质都以它为准）。")
+        }
+        if (newShoes.isNotBlank()) {
+            sb.append("请把图1模特脚上的鞋子**换成**「${newShoes}」（就是后面参考图里标注「来自衣橱 · 鞋子」的那一张，鞋子的颜色、款式以它为准）。")
+        }
+        sb.append("**画面上不要再出现灰色运动裤和白运动鞋**——它们已经被上面的新裤子、新鞋替换掉了。")
+        sb.append("如果参考图里另有下装/鞋子，也按它的样子画。")
+        return sb.toString()
     }
 
     /** 试穿核心指令（图1 = 模特底图，图2.. = 衣物参考图） */

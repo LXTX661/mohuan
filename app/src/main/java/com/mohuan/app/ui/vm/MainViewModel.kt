@@ -1406,6 +1406,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wardrobePaths.add(w.photoPath)
                     wardrobeDescs.add(describeWardrobeItemForTryOn(w))
                 }
+                // 这次要「换成」的裤子 / 鞋子描述（来自衣橱，肯定句写进试穿指令——实测有效）
+                val newPantsDesc = finalWardrobeItems.firstOrNull { it.category == "下装" }?.let { item ->
+                    listOfNotNull(
+                        item.color.takeIf { it.isNotBlank() && it != "未识别" },
+                        item.subtype.takeIf { it.isNotBlank() && it != "未细分" }
+                    ).joinToString("") 
+                }.orEmpty()
+                val newShoesDesc = finalWardrobeItems.firstOrNull { it.category == "鞋子" }?.let { item ->
+                    listOfNotNull(
+                        item.color.takeIf { it.isNotBlank() && it != "未识别" },
+                        item.subtype.takeIf { it.isNotBlank() && it != "未细分" }
+                    ).joinToString("")
+                }.orEmpty()
+                android.util.Log.d("MohuanTryOn", "要换成的裤子=$newPantsDesc 鞋子=$newShoesDesc")
                 val cacheName = "screenshot_${System.currentTimeMillis()}"
                 // 模特底图里原来穿的衣服（用于点明「这些要被替换」——防止模型保留图1的灰裤白鞋）
                 val modelOutfit = runCatching { describeModelBaseOutfit(modelPath) }.getOrNull().orEmpty()
@@ -1431,7 +1445,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 如果不说，生图模型会把原图简化成纯色（用户反馈：EA7 卫衣的白袖子、黑色袖子、胸口 EA7 标全丢了）
                 val detailHint = "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图上的所有细节都要原样搬到试穿图上：" +
                     "拼色色块的位置和颜色（例如「肩部灰色、胸口黑色、袖子白色条纹、袖口黑色」）、袖子上的条纹/文字/Logo、胸口的品牌 Logo、" +
-                    "拉链、抽绳、口袋位置，颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色，**不要**去掉任何拼色或 logo，**不要**改成别的款式。"
+                    "拉链、抽绳、口袋位置，颜色和面积比例都必须和原图一致；**不要**把原图简化成纯色，**不要**去掉任何拼色或 logo，**不要**改成别的款式。" +
+                    // 白色/浅色衣服：拍照时衣服边缘常有阴影，生图模型会把阴影画成黑色边/黑色袖口（用户反馈白色卫衣袖子变黑）
+                    "\n【浅色衣服的阴影不要画成深色】如果原图是白色/浅色的衣服，衣服边缘、袖子内侧、袖口处的暗灰色只是拍摄阴影，不是拼接颜色；" +
+                    "试穿图里这些部位必须保持和衣身同样的浅色，**不要**画成黑色边条、黑色袖口或深色拼接；除非视觉描述里明确写了「拼色/黑色袖口/黑色袖子」，否则一律按纯色处理。"
                 // 优先用裁剪出的单品图；裁剪失败时直接用整张截图
                 val crops = selectedItems.mapNotNull { cropFromScreenshot(shot, it) }
                 // 调试：把最终参考图数量和描述打进 logcat（用户可反馈）
@@ -1457,7 +1474,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cacheName = cacheName,
                         extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint$detailHint",
                         strictSingleLayer = true,
-                        modelOutfit = modelOutfit
+                        modelOutfit = modelOutfit,
+                        newPants = newPantsDesc,
+                        newShoes = newShoesDesc
                     )
                 } else {
                     // 裁剪失败时用原始截图作兜底，但同样走严格模式（只出现选中的截图件 + 衣橱单品）
@@ -1476,7 +1495,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cacheName = cacheName,
                         extraPrompt = "【本次试穿范围】$tryModeDesc$outerHint$detailHint",
                         strictSingleLayer = true,
-                        modelOutfit = modelOutfit
+                        modelOutfit = modelOutfit,
+                        newPants = newPantsDesc,
+                        newShoes = newShoesDesc
                     )
                 }
                 if (result != null) {
@@ -1568,6 +1589,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else items
                 val allItems = shotPairs + wardrobeForThis
                 val modelOutfit2 = runCatching { describeModelBaseOutfit(modelPath) }.getOrNull().orEmpty()
+                // 这套里的裤子 / 鞋子描述（肯定句写进指令，替换底图旧裤旧鞋）
+                val pantsDesc2 = items.firstOrNull { it.second.startsWith("下装") }?.second?.substringAfter("-")?.substringBefore("（来自衣橱）").orEmpty()
+                val shoesDesc2 = items.firstOrNull { it.second.startsWith("鞋子") }?.second?.substringAfter("-")?.substringBefore("（来自衣橱）").orEmpty()
                 val result = if (shotPairs.isNotEmpty()) {
                     // 带截图款：用严格模式，确保截图那件衣服在最外层、不被衣橱外套盖住
                     val descs = allItems.map { it.second }
@@ -1582,7 +1606,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "\n【必须 1:1 复刻原图的每个细节 · 禁止简化】原图的拼色、袖子条纹/文字/Logo、胸口 Logo、拉链、抽绳、口袋都要原样保留，不要简化成纯色。" +
                             "\n【裤子/鞋子】只能用「来自衣橱」的那条裤子/那双鞋，不能沿用模特底图原来的裤子和鞋。",
                         strictSingleLayer = true,
-                        modelOutfit = modelOutfit2
+                        modelOutfit = modelOutfit2,
+                        newPants = pantsDesc2,
+                        newShoes = shoesDesc2
                     )
                 } else {
                     tryOnGen.generate(modelPath, items, saveDir, key)
@@ -1870,7 +1896,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val b64 = ImageBase64.encode(screenshotPath, maxDim = 1280, quality = 90) ?: return null
         val names = selectedItems.joinToString("、") { it.name }
         val sys = "你是服装细节描述专家。只输出对这件衣服的描述文字（200字以内），不要多余解释，不要 Markdown。"
-        val user = "只针对图中的这一件衣服（$names）描述，**不要**描述其他衣物、裤子、鞋子或背景。请精确描述：\n" +
+        val user = "只针对图中的这一件衣服（$names）描述，**不要**描述其他衣物、裤子、鞋子或背景。注意：衣服边缘的暗灰色是拍摄阴影，不要当成颜色写进去。请精确描述：\n" +
             "1) 主色（具体到色相深浅，如浅卡其棕、浅驼色）\n" +
             "2) 有几种颜色拼接？分别在哪里（领口/袖口/下摆/门襟/袖子上）？辅色是什么颜色？\n" +
             "3) 花型/图案（如满印不规则几何印花的名称与颜色）\n" +
