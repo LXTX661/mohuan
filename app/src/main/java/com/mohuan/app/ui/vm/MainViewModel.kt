@@ -1770,6 +1770,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 对截图是上装（毛衣/卫衣等）的情况，额外剔除外套/马甲（避免盖住截图上装），
      * 保证试穿图里看到的就是「截图这件 + 衣橱里配的下装/鞋」。
      */
+    /**
+     * 把截图识别出的单品（完整信息：类别/细分/颜色/厚薄/保暖/季节/风格）转成虚拟 ClothingItem，
+     * 让搭配引擎按「和衣橱一样的字段」给截图衣物打分、选配色/厚薄/鞋季节都匹配的衣橱单品。
+     * （之前只带了 color+subtype，季节恒为四季、厚薄恒为适中、风格为空 → 搭配评分形同虚设）
+     */
+    private fun shotToVirtualItem(s: com.mohuan.app.ai.ScreenshotItem, i: Int): ClothingItem {
+        val seasonStr = when {
+            s.seasons.isEmpty() -> inferSeasonFromSubtype(s.subtype, s.category)
+            s.seasons.size >= 4 || s.seasons.containsAll(listOf("春季", "夏季", "秋季", "冬季")) -> "四季通用"
+            else -> s.seasons.joinToString(",")
+        }
+        return ClothingItem(
+            id = -(1000L + i),
+            photoPath = "",
+            category = s.category.ifBlank { "上装" },
+            season = seasonStr,
+            subtype = s.subtype,
+            color = s.color,
+            thickness = s.thickness.ifBlank { "适中" },
+            isWarm = s.isWarm,
+            styleTags = s.styleTags.joinToString(","),
+            note = "来自截图",
+            aiRecognized = false
+        )
+    }
+
+    /** 识别没给季节时，按细分类型推断一个季节（毛衣/卫衣→秋冬，T恤/短裤→夏，牛仔/西裤→四季） */
+    private fun inferSeasonFromSubtype(subtype: String, category: String): String {
+        val t = subtype
+        return when {
+            t.contains("羽绒") || t.contains("棉服") || t.contains("呢大衣") || t.contains("毛衣") || t.contains("加厚") -> "秋季,冬季"
+            t.contains("T恤") || t.contains("短裤") || t.contains("裙子") && !t.contains("连衣裙") || t.contains("凉鞋") -> "夏季"
+            t.contains("衬衫") || t.contains("长袖") || t.contains("卫衣") || t.contains("夹克") || t.contains("针织") -> "春季,秋季"
+            t.contains("牛仔裤") || t.contains("西裤") || t.contains("休闲裤") -> "春季,秋季,冬季"
+            category == "鞋子" -> "春季,秋季"
+            else -> "四季通用"
+        }
+    }
+
+    /**
+     * 从搭配引擎给出的多套搭配里挑「最适合截图这件上衣」的一套：
+     * 分数 = 引擎分（已含配色/温度/风格） + 裤子上衣对比奖励 + 鞋子上衣对比奖励 + 稳定 tie-break（随上衣颜色变化）。
+     * tie-break 的作用：多套同分时不让永远是第一套（用户反馈：换很多上衣都配同一条灰裤同一双白鞋）。
+     */
+    private fun outfitPickScore(o: Outfit, anchor: ClothingItem, temp: Double): Int {
+        var sc = o.score
+        val topColor = anchor.color
+        val bottom = o.bottom
+        val shoes = o.shoes
+        if (bottom != null && topColor.isNotBlank() && bottom.color.isNotBlank()) {
+            sc += if (bottom.color != topColor) 3 else -3
+        }
+        if (shoes != null && topColor.isNotBlank() && shoes.color.isNotBlank()) {
+            sc += if (shoes.color != topColor) 3 else -3
+        }
+        // 稳定 tie-break（0~5）：不同上衣颜色 → 不同结果
+        val key = "$topColor|${bottom?.id}|${shoes?.id}"
+        var h = key.hashCode()
+        h = h xor (h shr 16)
+        sc += (h and 0x7FFFFFFF) % 6
+        return sc
+    }
+
     private fun chooseBestCompanions(
         selectedItems: List<ScreenshotItem>,
         manualWardrobe: List<ClothingItem>,
@@ -1780,20 +1843,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (manualWardrobe.isNotEmpty()) return manualWardrobe.filter { it.id > 0 }
 
         // 把截图单品转成虚拟 ClothingItem（id 负数），作为「已有的一件」参与搭配
-        val shotVirtual = selectedItems.mapIndexed { i, s ->
-            ClothingItem(
-                id = -(1000L + i),
-                photoPath = "",
-                category = s.category.ifBlank { "上装" },
-                season = "四季通用",
-                subtype = s.subtype,
-                color = s.color,
-                thickness = "适中",
-                styleTags = "",
-                note = "来自截图",
-                aiRecognized = false
-            )
-        }
+        val shotVirtual = selectedItems.mapIndexed { i, s -> shotToVirtualItem(s, i) }
 
         // 逐个截图单品作为锚点，交给搭配引擎生成完整搭配
         val picked = mutableListOf<ClothingItem>()
@@ -1802,20 +1852,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val outs = runCatching {
                 outfitEngine.recommendForItem(anchor, wardrobe, w, shuffle = false).outfits
             }.getOrDefault(emptyList())
-            val best = outs.firstOrNull() ?: continue
+            // 从引擎给出的多套里选一套：优先「下装/鞋子与上衣配色协调 + 颜色有对比」的那套，
+            // 并加一个随上衣颜色变化的稳定 tie-break（避免每件上衣都选到同一套 → 同一条裤子同一双鞋）。
+            val best = outs.maxByOrNull { o ->
+                outfitPickScore(o, anchor, w.temperature)
+            } ?: continue
             // 只保留衣橱单品（id>0），去掉截图虚拟单品
             picked += best.items.filter { it.id > 0 }
         }
         // 兜底：若某类没被搭配引擎选中（衣橱里该类只有一件且与锚点同色、或季节全不匹配），
-        // 直接按天气挑该类衣橱里最合适的一件，保证「下装 + 鞋」一定来自衣橱
+        // 按「与截图衣物的配色协调 + 中性色」挑一件衣橱单品，保证「下装 + 鞋」一定来自衣橱。
+        // 注意：之前这里只用 prefersNeutral（灰/白都算中性色，永远选到灰裤白鞋），
+        // 现在先看配色是否协调（和截图颜色不撞），再看中性色。
         val needCats = selectedItems.map { it.category }.toSet()
         val anchorColor = selectedItems.firstOrNull()?.color ?: ""
-        fun prefersNeutral(item: ClothingItem): Int {
+        fun fallbackScore(item: ClothingItem): Int {
             val c = item.color
-            val neutral = listOf("黑", "白", "灰", "米", "卡其", "杏", "驼", "棕", "牛仔", "深蓝")
             var sc = 0
-            if (neutral.any { c.contains(it) }) sc += 2
-            if (c.isNotBlank() && c == anchorColor) sc -= 1
+            if (c.isNotBlank() && anchorColor.isNotBlank() && c != anchorColor) {
+                // 与截图衣物不同色系（有对比）更耐看
+                sc += 1
+            }
+            // 中性色是安全牌，但不要总是同一个：按 id 做一点区分（保留稳定但不同衣橱会选不同）
+            if (c in setOf("黑色", "白色", "灰色", "米色", "卡其色", "牛仔蓝")) sc += 2
             return sc
         }
         for (cat in listOf("下装", "鞋子")) {
@@ -1825,7 +1884,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val seasonal = if (cat == "鞋子") {
                     cands.filter { outfitEngine.shoeSeasonOk(it, w.temperature, outfitEngine.inferSeasonFromWeather(w)) }.ifEmpty { cands }
                 } else cands
-                val best = seasonal.maxByOrNull { prefersNeutral(it) }
+                val best = seasonal.maxByOrNull { fallbackScore(it) }
                 if (best != null) picked += best
             }
         }
@@ -1865,20 +1924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val shotCats = selectedItems.map { it.category }.toSet()
 
         // 把截图单品转成「虚拟 ClothingItem」，方便塞进 Outfit 展示（id 用负数避免与真实 id 冲突）
-        val shotItems = selectedItems.mapIndexed { i, s ->
-            ClothingItem(
-                id = -(1000L + i),
-                photoPath = "",   // 由 UI 用截图路径/裁剪图兜底显示
-                category = s.category.ifBlank { "上装" },
-                season = "四季通用",
-                subtype = s.subtype,
-                color = s.color,
-                thickness = "适中",
-                styleTags = "",
-                note = "来自截图",
-                aiRecognized = false
-            )
-        }
+        val shotItems = selectedItems.mapIndexed { i, s -> shotToVirtualItem(s, i) }
         fun isShot(it: ClothingItem) = it.id < 0
 
         // 围绕截图衣物做「补位」：先把截图单品当锚点，用规则引擎配上衣橱里缺的类别
@@ -2052,11 +2098,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 失败返回空串（不影响流程）。
      */
     private suspend fun describeModelBaseOutfit(modelPath: String): String {
-        val b64 = ImageBase64.encode(modelPath, maxDim = 768, quality = 80) ?: return ""
-        val sys = "你只需回答一句话：这个人身上现在穿的上衣、裤子、鞋分别是什么颜色和款式，用中文列举（30字内），不要解释。"
-        val user = "这个人身上现在穿的衣服颜色和款式是什么？只回答一句话。"
+        val b64 = ImageBase64.encode(modelPath, maxDim = 1024, quality = 84) ?: return ""
+        val sys = "你是服装识别助手。用一句话描述照片中人物身上穿的衣服，包含上衣款式+主色+特殊颜色部位（袖口/袖子/领口/下摆的颜色）、裤子的颜色和款式、鞋子的颜色。只回答一句话（60字内），不要解释。"
+        val user = "这个人身上穿的上衣、裤子、鞋分别是什么颜色和款式？注意把袖口、袖子、领口、下摆等部位的颜色也说清楚。"
         val reply = runCatching { HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64) }.getOrNull() ?: return ""
-        return reply.replace("\n", " ").trim().take(60)
+        return reply.replace("\n", " ").trim().take(120)
     }
 
     /**

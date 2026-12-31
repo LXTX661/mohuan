@@ -194,10 +194,11 @@ class OutfitEngine {
             } else {
                 normalTops.sortedByDescending { tempFit(it, temp) }.take(4)
             }
+            // 下装排序：温度适配 + 与上装的配色协调（避免永远选同一条裤子）
             val bottomPicks = if (shuffle) {
                 bottoms.shuffled().take(4)
             } else {
-                bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+                bottoms.sortedByDescending { b -> bottomRankScore(b, topPicks, temp) }.take(4)
             }
 
             // 外套候选：把所有「适合当前温度」的外套都纳入，每件都生成一套搭配，
@@ -456,6 +457,32 @@ class OutfitEngine {
      * - 三色原则：全身有效颜色≤3 → +4；>4 → -4
      * - 出现撞色对 → 每个 -5
      */
+    /**
+     * 下装排序分（推荐引擎里选裤子的次序）：
+     * 温度适配 * 10 + 配色协调分 + 颜色对比奖励。
+     * 为什么要有「颜色对比奖励」：`colorScore` 里「中性色 + 任意色」都是 8 分，
+     * 灰裤和黑裤同分 → 永远选到排序在前的同一条（用户反馈：截图试穿每次都是同一条灰裤）。
+     * 这里给「和上装颜色不同」+2、相同 −2，让上衣颜色一变，选到的裤子也跟着变。
+     */
+    fun bottomRankScore(bottom: ClothingItem, tops: List<ClothingItem>, temp: Double): Int {
+        val base = tempFit(bottom, temp) * 10
+        val bestTop = tops.maxByOrNull { t -> colorHarmony(t.color, bottom.color) && colorScore(listOf(t.color, bottom.color)) >= 0 }
+        val pairScore = if (bestTop != null) colorScore(listOf(bestTop.color, bottom.color)) else 0
+        val contrast = if (bestTop != null && bestTop.color.isNotBlank() && bottom.color.isNotBlank()) {
+            if (bestTop.color != bottom.color) 2 else -2
+        } else 0
+        // 平滑打散：中性色下装（灰/黑/白）之间的 colorScore 相同 → 排序永远固定，永远是同一条。
+        // 用「上衣颜色 + 裤子 id」做一个稳定但随上衣变化的偏移，让换一件上衣挑到不同裤子。
+        val anchorColor = bestTop?.color ?: tops.firstOrNull()?.color ?: ""
+        val tieBreak = if (anchorColor.isNotBlank()) {
+            // 稳定伪随机（0~3），幅度小于「对比 +2」，只在真正打平时决定胜负
+            var h = anchorColor.hashCode() * 31 + bottom.id.hashCode()
+            h = h xor (h shr 16)
+            (h and 0x7FFFFFFF) % 4
+        } else 0
+        return base + pairScore + contrast + tieBreak
+    }
+
     private fun colorScore(colors: List<String>): Int {
         val valid = colors.filter { it.isNotBlank() && it != "未识别" && it != "花色/多色" }
         if (valid.isEmpty()) return 0
@@ -710,7 +737,10 @@ class OutfitEngine {
                 val isInner = anchor.subtype == ClothingSubtype.BASE_LAYER.label
                 // 选中的是马甲：马甲必须穿在内搭之上、外套之下 —— 必须再补一件内搭（内层）和外套
                 val isVest = Layering.isVest(anchor)
-                val bottomPicks = if (shuffle) bottoms.take(4) else bottoms.sortedByDescending { tempFit(it, temp) }.take(4)
+                // 选裤排序：温度适配 + 与锚点（截图上衣）的配色协调度 + 颜色对比奖励
+                // 之前只按 tempFit（温度）排，同温度下顺序固定 → 永远选中同一条裤子（用户反馈：
+                // 截图试穿每次都是同一条灰裤+白鞋）。加上配色分和对比奖励后，不同颜色的上衣会挑到不同的裤子。
+                val bottomPicks = if (shuffle) bottoms.take(4) else bottoms.sortedByDescending { bottomRankScore(it, listOf(anchor), temp) }.take(4)
                 // 马甲场景的内搭候选：真正的内层（打底/长袖T/毛衣/卫衣都可作马甲里的衣服）
                 val vestInnerCandidates = tops.filter { !Layering.isVest(it) }
                 for (bottom in bottomPicks) {

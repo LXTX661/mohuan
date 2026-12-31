@@ -204,7 +204,15 @@ fun ScreenshotTryOnDialog(
                                     Column(Modifier.weight(1f)) {
                                         Text(it.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
                                         Text(
-                                            listOf(it.category, it.subtype, it.color).filter { s -> s.isNotBlank() }.joinToString(" · "),
+                                            // 完整信息展示：类别 · 细分 · 颜色 · 厚薄 · 季节 · 风格（和衣橱「新增衣物」字段一致）
+                                            listOf(
+                                                it.category,
+                                                it.subtype,
+                                                it.color,
+                                                it.thickness.takeIf { t -> t.isNotBlank() && t != "适中" } ?: "",
+                                                if (it.seasons.isNotEmpty()) it.seasons.joinToString("/") else "",
+                                                if (it.styleTags.isNotEmpty()) it.styleTags.take(2).joinToString("/") else ""
+                                            ).filter { s -> s.isNotBlank() }.joinToString(" · "),
                                             fontSize = 11.sp, color = TextSecondary
                                         )
                                     }

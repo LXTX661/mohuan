@@ -18,7 +18,15 @@ data class ScreenshotItem(
     val name: String,
     val category: String,
     val subtype: String = "",
-    val color: String = ""
+    val color: String = "",
+    /** 厚度：薄 / 适中 / 厚 / 加厚（与衣橱「新增衣物」一致） */
+    val thickness: String = "",
+    /** 是否保暖 */
+    val isWarm: Boolean = false,
+    /** 季节（可多个）：春季/夏季/秋季/冬季 */
+    val seasons: List<String> = emptyList(),
+    /** 风格标签（可多个） */
+    val styleTags: List<String> = emptyList()
 ) {
     /** 给模型看的位置描述，如「图片左侧、偏上的位置」 */
     fun positionLabel(): String {
@@ -38,11 +46,21 @@ class ScreenshotRecognizer(
             "请只识别截图里「正在售卖的衣物 / 模特身上穿的衣物」，排除人像、背景、手机界面、文字、水印、赠品、价格标签等非衣物内容。" +
             "输出 JSON 数组。要求：\n" +
             "1. 如果截图是一整套搭配（模特穿着上装+下装+鞋），把每件单品都单独列出；如果只有一件，只列一件。\n" +
-            "2. 每件单品输出字段：left/top/right/bottom（整数，0~1000 归一化坐标，表示这件单品在截图中的外接矩形范围）。" +
+            "2. 每件单品输出字段（和衣橱「新增衣物」的字段一致，必须全部填）：\n" +
+            "  - left/top/right/bottom（整数，0~1000 归一化坐标，外接矩形范围）\n" +
+            "  - name（简短中文名称，如「白色针织开衫」「黑色直筒西裤」）\n" +
+            "  - category（只能取：上装/外套/下装/连衣裙/鞋子/配饰）\n" +
+            "  - subtype（细分类型：上装：T恤/衬衫/毛衣/卫衣/针织衫/长袖T恤/Polo衫/背心/保暖内搭/马甲/羽绒马甲；" +
+            "外套：羽绒服/棉服/呢大衣/风衣/夹克/牛仔外套/西装外套/针织开衫；下装：牛仔裤/休闲裤/卫裤/西裤/运动裤/工装裤/短裤/半身裙；" +
+            "连衣裙：长裙/短裙；鞋子：运动鞋/皮鞋/靴子/休闲鞋/凉鞋/拖鞋；配饰：围巾/帽子/包/手套；无法细分可留空）\n" +
+            "  - color（主要颜色，只能取：黑色/白色/灰色/红色/粉色/橙色/黄色/绿色/蓝色/紫色/棕色/米色/卡其色/牛仔蓝/花色/多色/未识别）\n" +
+            "  - thickness（厚度，取：薄/适中/厚/加厚）\n" +
+            "  - isWarm（是否保暖，true/false：羽绒服、棉服、厚毛衣、加绒卫衣等判 true）\n" +
+            "  - seasons（季节数组，可多选，取值：春季/夏季/秋季/冬季）\n" +
+            "  - styleTags（风格数组，可多选，取值：休闲/通勤/商务/运动/街头/复古/甜美/优雅/简约/潮流/学院/度假/民族风/户外/正装）\n" +
+            "  - stitchNote（可选：这件衣服的特殊细节，一句话：如「袖口黑色」「袖子白色条纹带EMPORIO ARMANI字母」「胸前白色印花」等，没有就留空）\n" +
             "⚠️ 坐标要**只框住这件衣服本身**，不要框到旁边/下面别的衣物：上装的框只到衣服下摆为止（不要把裤子框进来），" +
-            "裤子的框从腰部到裤脚（不要把鞋框进来），鞋子的框只到鞋；宁可框得略紧也不要框进别的单品。" +
-            "name（简短中文名称，如「白色针织开衫」「黑色直筒西裤」），category（只能取：上装/外套/下装/连衣裙/鞋子/配饰），" +
-            "subtype（细分类型，如 毛衣/牛仔裤/运动鞋/呢大衣/半身裙，没有可留空），color（主要颜色，如 黑色/白色/卡其色/牛仔蓝）。\n" +
+            "裤子的框从腰部到裤脚（不要把鞋框进来），鞋子的框只到鞋；宁可框得略紧也不要框进别的单品。\n" +
             "3. 只输出 JSON 数组，不要输出任何解释文字、不要 Markdown 代码块。"
 
     /** 最近一次失败原因（供 UI 透传） */
@@ -81,6 +99,25 @@ class ScreenshotRecognizer(
             val right = o.optInt("right", 900).coerceIn(0, 1000)
             val bottom = o.optInt("bottom", 900).coerceIn(0, 1000)
             if (name.isBlank() && category.isBlank()) continue
+            // 季节 / 风格 / 厚度等字段和「新增衣物」页的枚举对齐，便于衣橱搭配引擎直接使用
+            val seasonsArr = o.optJSONArray("seasons")
+            val seasons = mutableListOf<String>()
+            if (seasonsArr != null) {
+                for (j in 0 until seasonsArr.length()) {
+                    val sv = seasonsArr.optString(j, "")
+                    if (sv in setOf("春季", "夏季", "秋季", "冬季") && sv !in seasons) seasons.add(sv)
+                }
+            }
+            val styleArr = o.optJSONArray("styleTags")
+            val styleTags = mutableListOf<String>()
+            if (styleArr != null) {
+                for (j in 0 until styleArr.length()) {
+                    val sv = styleArr.optString(j, "").trim()
+                    if (sv.isNotBlank() && sv !in styleTags) styleTags.add(sv)
+                }
+            }
+            val thicknessRaw = o.optString("thickness", "适中")
+            val thickness = if (thicknessRaw in setOf("薄", "适中", "厚", "加厚")) thicknessRaw else "适中"
             result.add(
                 ScreenshotItem(
                     left = minOf(left, right - 50),
@@ -90,7 +127,11 @@ class ScreenshotRecognizer(
                     name = name.ifBlank { category },
                     category = category,
                     subtype = o.optString("subtype", ""),
-                    color = o.optString("color", "")
+                    color = o.optString("color", ""),
+                    thickness = thickness,
+                    isWarm = o.optBoolean("isWarm", false),
+                    seasons = seasons,
+                    styleTags = styleTags
                 )
             )
         }
