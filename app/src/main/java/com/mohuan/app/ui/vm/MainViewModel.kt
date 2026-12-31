@@ -2099,8 +2099,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun describeModelBaseOutfit(modelPath: String): String {
         val b64 = ImageBase64.encode(modelPath, maxDim = 1024, quality = 84) ?: return ""
-        val sys = "你是服装识别助手。用一句话描述照片中人物身上穿的衣服，包含上衣款式+主色+特殊颜色部位（袖口/袖子/领口/下摆的颜色）、裤子的颜色和款式、鞋子的颜色。只回答一句话（60字内），不要解释。"
-        val user = "这个人身上穿的上衣、裤子、鞋分别是什么颜色和款式？注意把袖口、袖子、领口、下摆等部位的颜色也说清楚。"
+        val sys = "你是服装识别助手。用一句话描述照片中人物身上穿的衣服，包含上衣款式+主色+袖子上有没有织带/字母条/条纹/印花（有就写明位置和颜色）、袖口/领口/下摆颜色、裤子颜色款式、鞋子颜色。只回答一句话（80字内），不要解释。"
+        val user = "这个人身上穿的上衣、裤子、鞋分别是什么颜色和款式？包括袖子上有没有字母织带/条纹/图案、袖口领口下摆的颜色。"
         val reply = runCatching { HunyuanClient().chatWithImage(sys, userText = user, imageBase64 = b64) }.getOrNull() ?: return ""
         return reply.replace("\n", " ").trim().take(120)
     }
