@@ -1857,6 +1857,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fpHash = fpHash xor (fpHash ushr 13)
         fpHash = (fpHash * 0x5bd1e995) ushr 0
         fpHash = fpHash xor (fpHash ushr 15)
+        // 关键：上面的乘法会让 int 溢出成负数，Kotlin 的 % 结果带符号 → shoes[负数] 直接 IndexOutOfBounds
+        // （用户报错：Index -53 out of bounds for length 71）。取模前必须再次保证非负。
+        fpHash = fpHash and 0x7FFFFFFF
 
         if (bottoms.isEmpty()) return listOf(shoes[fpHash % shoes.size])
         if (shoes.isEmpty()) return listOf(bottoms[fpHash % bottoms.size])
