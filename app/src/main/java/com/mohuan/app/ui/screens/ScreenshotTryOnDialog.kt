@@ -61,7 +61,7 @@ fun ScreenshotTryOnDialog(
     val shotMatchedResults by vm.shotMatchedResults.collectAsState()
     val shotMatchedErrors by vm.shotMatchedErrors.collectAsState()
 
-    var picked by remember { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
+    var picked by remember(items) { mutableStateOf<List<ScreenshotItem>>(emptyList()) }
     var lastWishKey by remember { mutableStateOf("") }
     var useWardrobe by remember { mutableStateOf(true) }
     var pickedWardrobeIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -250,7 +250,9 @@ fun ScreenshotTryOnDialog(
                                 // 自动挑好的衣橱单品（裤子/鞋子）展示：用户能看到系统配了什么，点一下可以换
                                 if (useWardrobe && pickedWardrobeIds.isEmpty() && wardrobe.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
-                                    vm.autoCompanionsForScreenshot(picked).let { comps ->
+                                    // 没手动点选时也预览自动搭配（取识别到的上装/第一件）→ 换一张不同上衣的截图能看到不同搭配
+                                    val autoSel = picked.ifEmpty { listOfNotNull(items.firstOrNull { it.category == "上装" || it.category == "外套" } ?: items.firstOrNull()) }
+                                    vm.autoCompanionsForScreenshot(autoSel).let { comps ->
                                         if (comps.isNotEmpty()) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text("将自动搭配：", fontSize = 11.sp, color = TextSecondary)

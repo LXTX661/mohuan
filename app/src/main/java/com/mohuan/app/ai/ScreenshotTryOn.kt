@@ -110,11 +110,43 @@ class ScreenshotRecognizer(
             }
             val styleArr = o.optJSONArray("styleTags")
             val styleTags = mutableListOf<String>()
+            // 只保留「合法的风格枚举」，并做同义词归一：
+            // 模型经常给「宽松/落肩/卡通印花/费尔岛/北欧风」这类描述词 → 在衣橱搭配的 styleOverlap 里永远匹配不上（衣橱风格是 休闲/通勤/运动…），
+            // 导致「风格分恒 0 → 全靠颜色分 → 总配同一条裤子」。这里把常见同义词并到枚举，其余非枚举词丢弃（名字/描述里仍有）。
+            val styleAlias = mapOf(
+                "休闲风" to "休闲", "休闲" to "休闲", "日常" to "休闲", "基础款" to "休闲",
+                "街头风" to "街头", "街头" to "街头", "潮流" to "潮流",
+                "运动风" to "运动", "运动" to "运动", "运动休闲" to "运动", "商务休闲" to "通勤",
+                "通勤" to "通勤", "商务" to "商务", "正装" to "正装",
+                "复古" to "复古", "美式复古" to "复古", "北欧风" to "复古", "费尔岛" to "复古",
+                "甜美" to "甜美", "甜美风" to "甜美", "优雅" to "优雅", "简约风" to "简约", "简约" to "简约",
+                "学院" to "学院", "度假" to "度假", "度假风" to "度假", "夏威夷风" to "度假",
+                "民族风" to "民族风", "户外" to "户外"
+            )
+            val validStyles = setOf("休闲", "通勤", "商务", "运动", "街头", "复古", "甜美", "优雅", "简约", "潮流", "学院", "度假", "民族风", "户外", "正装")
             if (styleArr != null) {
                 for (j in 0 until styleArr.length()) {
                     val sv = styleArr.optString(j, "").trim()
-                    if (sv.isNotBlank() && sv !in styleTags) styleTags.add(sv)
+                    val mapped = styleAlias[sv] ?: sv
+                    if (mapped in validStyles && mapped !in styleTags) styleTags.add(mapped)
                 }
+            }
+            // 兜底：如果模型只给了非枚举词（如「宽松」「落肩」「卡通印花」），按关键词推断 1 个最接近的风格
+            if (styleTags.isEmpty()) {
+                val joined = styleArr?.let { arr -> (0 until arr.length()).joinToString(" ") { arr.optString(it, "") } }.orEmpty()
+                val guess = when {
+                    joined.contains("甜") || joined.contains("可爱") || joined.contains("爱心") -> "甜美"
+                    joined.contains("商务") || joined.contains("正装") -> "商务"
+                    joined.contains("通勤") -> "通勤"
+                    joined.contains("运动") -> "运动"
+                    joined.contains("街头") || joined.contains("潮") -> "街头"
+                    joined.contains("豪") || joined.contains("度假") || joined.contains("夏威夷") || joined.contains("花卉") -> "度假"
+                    joined.contains("复古") || joined.contains("格纹") || joined.contains("印花") || joined.contains("提花") -> "复古"
+                    joined.contains("户外") || joined.contains("防风") -> "户外"
+                    joined.contains("针织") || joined.contains("Polo") || joined.contains("衬衫") -> "通勤"
+                    else -> "休闲"
+                }
+                styleTags.add(guess)
             }
             val thicknessRaw = o.optString("thickness", "适中")
             val thickness = if (thicknessRaw in setOf("薄", "适中", "厚", "加厚")) thicknessRaw else "适中"

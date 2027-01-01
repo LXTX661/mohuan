@@ -1759,8 +1759,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             s.seasons.size >= 4 || s.seasons.containsAll(listOf("春季", "夏季", "秋季", "冬季")) -> "四季通用"
             else -> s.seasons.joinToString(",")
         }
+        // 虚拟衣物 id 必须「按截图衣物内容」生成（不能只用第几个单品 i）：
+        // 之前 id = -(1000 + i) → 单件截图恒为 -1000 → 所有上衣在评分里长得一样，
+        // 同颜色的不同上衣得到相同的排序 → 永远配同一条裤子、同一双鞋（用户反馈的问题）。
+        val fp = listOf(
+            s.name, s.category, s.subtype, s.color, s.thickness,
+            s.styleTags.joinToString(","), s.seasons.joinToString(",")
+        ).joinToString("|")
+        val fpHash = fp.hashCode() and 0xFFFFFF
         return ClothingItem(
-            id = -(1000L + i),
+            id = -(1000L + fpHash),
             photoPath = "",
             category = s.category.ifBlank { "上装" },
             season = seasonStr,
@@ -1772,6 +1780,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             note = "来自截图",
             aiRecognized = false
         )
+    }
+
+    /** 截图衣物的「特征指纹」（用于让不同上衣选到不同裤/鞋，且同一张图结果稳定） */
+    private fun shotFingerprint(selectedItems: List<ScreenshotItem>): String =
+        selectedItems.joinToString("||") {
+            listOf(it.name, it.category, it.subtype, it.color, it.thickness, it.styleTags.joinToString(","), it.seasons.joinToString(",")).joinToString("|")
+        }
+
+    private fun shotTagList(s: String): List<String> =
+        s.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** 两个风格串的共同标签个数 */
+    private fun styleOverlap(a: String, b: String): Int {
+        val la = shotTagList(a); val lb = shotTagList(b)
+        return la.count { it in lb }
+    }
+
+    /** 容易撞色的颜色对（与 OutfitEngine.clashingPairs 同口径） */
+    private val shotClashPairs = setOf(
+        "红色|绿色", "绿色|红色", "黄色|紫色", "紫色|黄色",
+        "橙色|蓝色", "蓝色|橙色", "红色|紫色", "紫色|红色"
+    )
+    private val shotAnalogPairs = setOf(
+        "蓝色|牛仔蓝", "牛仔蓝|蓝色", "蓝色|灰色", "灰色|蓝色",
+        "米色|卡其色", "卡其色|米色", "棕色|卡其色", "卡其色|棕色",
+        "粉色|红色", "红色|粉色", "黄色|橙色", "橙色|黄色",
+        "绿色|牛仔蓝", "牛仔蓝|绿色", "棕色|米色", "米色|棕色"
+    )
+    private val shotNeutralColors = setOf("黑色", "白色", "灰色", "米色", "卡其色")
+
+    /** 一套「截图衣物 + 衣橱下装 + 鞋」的匹配分：风格协调 + 配色 + 对比/呼应；撞色直接淘汰(-999) */
+    private fun shotComboScore(top: ScreenshotItem, b: ClothingItem, s: ClothingItem): Int {
+        val tc = top.color; val bc = b.color; val sc = s.color
+        fun clash(x: String, y: String) = (x.isNotBlank() && y.isNotBlank() && "$x|$y" in shotClashPairs)
+        if (clash(tc, bc) || clash(tc, sc) || clash(bc, sc)) return -999
+        var v = 0
+        v += styleOverlap(b.styleTags, top.styleTags.joinToString(",")) * 2
+        v += styleOverlap(s.styleTags, top.styleTags.joinToString(",")) * 2
+        v += styleOverlap(s.styleTags, b.styleTags)
+        // 与上衣颜色有对比 → 加分（同色 → 略扣，避免一身同色）
+        if (tc.isNotBlank() && bc.isNotBlank()) v += if (bc != tc) 1 else -1
+        if (tc.isNotBlank() && sc.isNotBlank()) v += if (sc != tc) 1 else -1
+        // 邻近色呼应
+        if ("$tc|$bc" in shotAnalogPairs) v += 2
+        if ("$tc|$sc" in shotAnalogPairs) v += 2
+        if ("$bc|$sc" in shotAnalogPairs) v += 1
+        // 中性色小加分（不压过风格/配色）
+        if (bc in shotNeutralColors || tc in shotNeutralColors) v += 1
+        if (sc in shotNeutralColors || tc in shotNeutralColors) v += 1
+        return v
+    }
+
+    /**
+     * 截图搭配的「裤 × 鞋」组合挑选（确定性、但不同上衣会落到不同组合）：
+     *  1) 把衣橱里所有 下装 × 鞋 的组合打分（撞色淘汰），取「与最高分差 ≤3」的前段候选；
+     *  2) 用截图衣物的「特征指纹」做稳定 hash 从候选里选一套 → 同色的不同上衣（名字/款式/风格不同）也会选到不同搭配；
+     *  3) 同一张截图每次算出来都一样（不会随机跳变）。
+     */
+    private fun pickShotCompanions(
+        selectedItems: List<ScreenshotItem>,
+        w: WeatherInfo,
+        wardrobe: List<ClothingItem>
+    ): List<ClothingItem> {
+        val top = selectedItems.firstOrNull { it.category == "上装" || it.category == "外套" } ?: selectedItems.firstOrNull() ?: return emptyList()
+        val bottoms = wardrobe.filter { it.category == "下装" && !it.excluded }
+        val shoesAll = wardrobe.filter { it.category == "鞋子" && !it.excluded }
+        val shoes = shoesAll.filter {
+            outfitEngine.shoeSeasonOk(it, w.temperature, outfitEngine.inferSeasonFromWeather(w))
+        }.ifEmpty { shoesAll }
+        if (bottoms.isEmpty() && shoes.isEmpty()) return emptyList()
+        // 指纹里带上「款式名 + 颜色 + 风格 + 季节 + 厚度 + 图案关键词」，并用盐值打散高位，
+        // 避免不同上衣的指纹只差几个字、取模后总撞到同一个候选。
+        val rawFp = shotFingerprint(selectedItems) + "|" + top.color + "|" + top.styleTags.joinToString(",")
+        var fpHash = rawFp.hashCode() and 0x7FFFFFFF
+        fpHash = fpHash xor (fpHash ushr 13)
+        fpHash = (fpHash * 0x5bd1e995) ushr 0
+        fpHash = fpHash xor (fpHash ushr 15)
+
+        if (bottoms.isEmpty()) return listOf(shoes[fpHash % shoes.size])
+        if (shoes.isEmpty()) return listOf(bottoms[fpHash % bottoms.size])
+
+        data class Combo(val score: Int, val b: ClothingItem, val s: ClothingItem)
+        val combos = mutableListOf<Combo>()
+        for (b in bottoms) for (s in shoes) {
+            combos.add(Combo(shotComboScore(top, b, s), b, s))
+        }
+        val best = combos.maxOf { it.score }
+        // 可取候选：比最高分低不超过 3 分（仍在「合适」范围）且不是撞色
+        val good = combos.filter { it.score >= best - 3 && it.score > -999 }
+        val pick = if (good.isEmpty()) combos.maxByOrNull { it.score }!!
+        else good[fpHash % good.size]
+        return listOf(pick.b, pick.s)
     }
 
     /** 识别没给季节时，按细分类型推断一个季节（毛衣/卫衣→秋冬，T恤/短裤→夏，牛仔/西裤→四季） */
@@ -1826,6 +1926,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 手动指定优先（用户自己选的衣橱衣物）
         if (manualWardrobe.isNotEmpty()) return manualWardrobe.filter { it.id > 0 }
         if (wardrobe.isEmpty()) return emptyList()
+
+        // 【截图试穿专用】截图是「上装」时：从衣橱的（下装 × 鞋）组合池里挑最合适的一套。
+        // 实测问题（2027-01-01）：旧逻辑里同颜色（尤其白色/花色/多色）的不同上衣会得到完全相同的排序 →
+        // 永远配同一条裤子、同一双鞋。新逻辑按「风格匹配 + 配色 + 对比」，再用截图衣物指纹从「与最高分差≤3」的候选里选一套，
+        // 同色的不同上衣（款式/风格/名称不同）也会落到不同组合，同一张图结果稳定。
+        val shotTop = selectedItems.firstOrNull { it.category == "上装" || it.category == "外套" }
+        if (shotTop != null) {
+            val picked = pickShotCompanions(selectedItems, w, wardrobe)
+            if (picked.isNotEmpty()) return picked
+        }
 
         // 把截图单品转成虚拟 ClothingItem（id 负数），作为「已有的一件」参与搭配
         val shotVirtual = selectedItems.mapIndexed { i, s -> shotToVirtualItem(s, i) }
@@ -1912,6 +2022,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 把截图单品转成「虚拟 ClothingItem」，方便塞进 Outfit 展示（id 用负数避免与真实 id 冲突）
         val shotItems = selectedItems.mapIndexed { i, s -> shotToVirtualItem(s, i) }
         fun isShot(it: ClothingItem) = it.id < 0
+
+        // 【截图是上装 + 没手动指定】第一套推荐 = pickShotCompanions 的结果（与真正试穿用的一致）
+        val shotTop = selectedItems.firstOrNull { it.category == "上装" || it.category == "外套" }
+        if (shotTop != null && manualWardrobe.isEmpty()) {
+            val picked = pickShotCompanions(selectedItems, w, wardrobe)
+            if (picked.isNotEmpty()) {
+                val anchor = shotItems.firstOrNull { it.category == "上装" || it.category == "外套" } ?: shotItems.first()
+                val bottom = picked.firstOrNull { it.category == "下装" }
+                val shoes = picked.firstOrNull { it.category == "鞋子" }
+                val first = Outfit(
+                    name = "截图款搭配",
+                    top = if (anchor.category == "外套") null else anchor,
+                    outerwear = if (anchor.category == "外套") anchor else null,
+                    bottom = bottom, dress = null, shoes = shoes, accessory = null,
+                    reason = "按截图款的颜色和风格从衣橱里挑的最合适搭配",
+                    tags = buildList { add(anchor.color); bottom?.let { add(it.color) }; shoes?.let { add(it.color) } },
+                    inner = null,
+                    score = 100,
+                    vest = null
+                )
+                // 其余 2 套仍按旧逻辑产出（从下面的推荐里取，去掉第一套重复）
+                val rest = runCatching {
+                    val outs = mutableListOf<Outfit>()
+                    for (a in shotItems.filter { it.category != "配饰" }) {
+                        val m = outfitEngine.recommendForItem(a, wardrobe, w, shuffle = false).outfits
+                        outs.addAll(m)
+                    }
+                    outs
+                        .filter { o -> o.outerwear == null && o.vest == null && o.items.any { !isShot(it) } }
+                        .distinctBy { o -> o.items.filter { !isShot(it) }.map { it.id }.sorted() }
+                        .sortedByDescending { o -> shotMatchScore(o, shotItems) }
+                        .take(2)
+                }.getOrDefault(emptyList())
+                val finalOutfits = (listOf(first) + rest).take(3)
+                val autoWardrobe = picked
+                return ScreenshotAutoMatch(finalOutfits, autoWardrobe)
+            }
+        }
 
         // 围绕截图衣物做「补位」：先把截图单品当锚点，用规则引擎配上衣橱里缺的类别
         val anchors = shotItems.filter { it.category != "配饰" }

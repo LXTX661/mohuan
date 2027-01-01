@@ -441,7 +441,7 @@ class OutfitEngine {
      */
     private fun colorHarmony(c1: String, c2: String): Boolean {
         if (c1.isBlank() || c2.isBlank()) return true
-        if (c1 == "未识别" || c2 == "未识别" || c1 == "花色/多色" || c2 == "花色/多色") return true
+        if (c1 == "未识别" || c2 == "未识别" || c1 == "花色/多色" || c2 == "花色/多色" || c1 == "花色" || c2 == "花色" || c1 == "多色" || c2 == "多色") return true
         if (c1 in neutralColors || c2 in neutralColors) return true // 中性色百搭
         if (c1 == c2) return true // 同色系
         // 明确撞色对 → 不协调
@@ -484,7 +484,8 @@ class OutfitEngine {
     }
 
     private fun colorScore(colors: List<String>): Int {
-        val valid = colors.filter { it.isNotBlank() && it != "未识别" && it != "花色/多色" }
+        // 「花色/多色」与识别结果里可能出现的「花色」「多色」都视为无固定主色，不参与配色加减分
+        val valid = colors.filter { it.isNotBlank() && it != "未识别" && it != "花色/多色" && it != "花色" && it != "多色" }
         if (valid.isEmpty()) return 0
         var s = 0
         var neutralCount = 0
